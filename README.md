@@ -5,7 +5,9 @@
 > 把好听的和弦据为己有 —— 不假思索的肌肉记忆。  
 > 探索最个人的和弦进行。
 
-![ChordFlow 和弦进行界面](public/screenshots/progression.jpg)
+| 自由弹奏 · Fmaj9 riff 识别 | 单和弦 · 惩罚态 |
+| --- | --- |
+| ![Free Play: an Fmaj9 riff recognized as Fmaj9](public/screenshots/free-fmaj9-en.jpg) | ![Single Chord: PENALTY TRIGGERED with arpeggio drill](public/screenshots/penalty-en.jpg) |
 
 **在这里练习**：不要求你先学完乐理，也不排课表。插上 MIDI 键盘，从第一个和弦开始——按对了它会亮起来回应你，按错了它先帮你标出来，不急着否定你。
 
