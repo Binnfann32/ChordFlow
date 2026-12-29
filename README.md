@@ -146,12 +146,25 @@
 
 ## 快速开始
 
-1. **macOS（程序坞最省事）**：解压本文件夹后（不要在压缩包里直接双击），把 `/Applications/ChordFlow.app` 拖到程序坞并双击。它会检测本机 `5191` 端口；已在跑就直接打开浏览器，否则在后台拉起 `/Applications/ChordFlow-mac` 的本地服务（日志见 `~/Library/Logs/ChordFlow-server.log`）。
-2. **macOS（命令行 / 手动启动）**：双击 `start.command`（若提示没有权限，在终端执行一次 `chmod +x start.command check-env.command`，或直接 `bash start.command`）；想先查环境双击 `check-env.command`。手动启动为 `npm run dev -- --port 5191 --strictPort`。首次运行需要 **Node.js 18+**：M 系列芯片 Mac 请装 **Apple Silicon（arm64）版** Node.js；zip 包内不含 `node_modules`（避免携带 Windows 二进制文件导致 Apple 芯片架构报错），`start.command` 会自动识别并按当前架构安装依赖，若检测到从 Windows / Intel Mac 拷来的依赖会自动清理重装。
-3. **Windows**：双击 `start.bat`；桌面版直接运行 `ChordFlow.exe`。
-4. 脚本会优先用 Chrome 或 Edge 打开 `http://localhost:5191`（Web MIDI 需要 Chromium 内核浏览器，Safari 不支持）。
-5. 点一下页面激活声音，欢迎曲可跳过；插上 MIDI 键盘（支持热插拔，37/49/61/88 键自适应），或者直接用电脑键盘 `A~;` 弹奏。
-6. 想跟自己的歌练，切到「跟弹练习」，导入 `.mid` / `.midi`，选轨道、圈难点、设预备拍，再播放。
+### 从源码运行
+
+需要 **Node.js 18+**（M 系列 Mac 请安装 **Apple Silicon / arm64** 版）与 **Chrome / Edge**（Web MIDI 需要 Chromium 内核浏览器，Safari 不支持）。
+
+```bash
+git clone https://github.com/Binnfann32/ChordFlow.git
+cd ChordFlow
+npm install
+npm run dev -- --port 5191 --strictPort
+```
+
+启动后用 Chrome 或 Edge 打开 <http://localhost:5191>。
+
+macOS 也可以直接双击 `start.command`（若提示没有权限，先在终端执行一次 `chmod +x start.command check-env.command`，或直接 `bash start.command`）；想先检查环境可双击 `check-env.command`。`start.command` 会自动识别当前架构、清理不匹配的 `node_modules` 并重装依赖。
+
+> 当前仓库包含网页版源码与 macOS 启动脚本；Windows 桌面壳暂未包含在本仓库中。若之后补充或拿到包含 Windows 壳的完整发布包，可再使用 `start.bat` / `ChordFlow.exe`。
+
+1. 点一下页面激活声音，欢迎曲可跳过；插上 MIDI 键盘（支持热插拔，37/49/61/88 键自适应），或者直接用电脑键盘 `A~;` 弹奏。
+2. 想跟自己的歌练，切到「跟弹练习」，导入 `.mid` / `.midi`，选轨道、圈难点、设预备拍，再播放。
 
 第一次来想少走弯路：先只待在「单和弦」，根音固定 C，在 C / Cm / Csus2 / Csus4 之间换，听熟了再开色彩与进行的更多变化。一次只变一个东西。判定异常时打开浏览器控制台，找 `[MIDI]` 开头的日志。
 
