@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="chs" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="ChordFlow · 顺其自然，顺其和弦。—— 本地离线 MIDI 和弦训练器。" />
+    <title>ChordFlow · 顺其自然，顺其和弦。</title>
+    <script>
+      // 首屏静态内容（「开启声音 →」按钮）在应用脚本执行前就已经可见。这段窗口里用户点的第一下
+      // 落在还没有任何监听器的页面上，会被静默丢掉——表现就是「第一次点击激活声音没反应」。
+      // 这里用捕获阶段先记一笔手势，等应用启动完成后由 app.ts 补一次真正的解锁。
+      (function () {
+        window.__cfEarlyGesture = false;
+        var mark = function () {
+          window.__cfEarlyGesture = true;
+        };
+        document.addEventListener('pointerdown', mark, true);
+        document.addEventListener('keydown', mark, true);
+      })();
+    </script>
+    <script>
+      // Tauri 桌面壳兼容层：壳层已注入 window.chordflowWindow 时原样保留，浏览器版不注入。
+      (function () {
+        if (window.chordflowWindow || !window.__TAURI__) return;
+        var core = window.__TAURI__.core;
+        var event = window.__TAURI__.event;
+        if (!core || !event) return;
+        var invoke = function (cmd, args) { return core.invoke(cmd, args); };
+        window.chordflowWindow = {
+          setTheme: function (theme) { return invoke('set_theme', { theme: theme }); },
+          minimize: function () { return invoke('window_minimize'); },
+          toggleMaximize: function () { return invoke('window_maximize_toggle'); },
+          maximize: function () { return invoke('window_maximize'); },
+          close: function () { return invoke('window_close'); },
+          setZoom: function (scale) { return invoke('window_set_zoom', { scale: scale }); },
+          setContentSize: function (width, height) {
+            return invoke('window_set_content_size', { width: width, height: height });
+          },
+          onMaximizedChange: function (callback) {
+            event.listen('window-maximized-change', function (e) {
+              callback(Boolean(e.payload && e.payload.maximized));
+            });
+          }
+        };
+        document.documentElement.classList.add('desktop-shell');
+      })();
+    </script>
+  </head>
+  <body>
+    <!-- 桌面壳自定义标题栏；Web 版隐藏 -->
+    <div id="window-titlebar">
+      <span class="window-title">ChordFlow</span>
+      <div class="window-controls">
+        <button id="win-min" class="win-control" type="button" aria-label="最小化" data-tip="最小化" data-i18n-attr="aria-label:app.minimize;data-tip:app.minimize">
+          <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+        </button>
+        <button id="win-max" class="win-control" type="button" aria-label="最大化" data-tip="最大化 / 还原" data-i18n-attr="aria-label:app.maximize;data-tip:app.maximize-restore">
+          <svg class="win-max-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" /></svg>
+          <!-- 还原：主框 + 右上角错开的窗口轮廓（L 形折线），层叠不交叉，一眼看出「从大窗缩回」 -->
+          <svg class="win-restore-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><rect x="4.5" y="8.5" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M8.5 6.5h8a3 3 0 0 1 3 3v8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+        </button>
+        <button id="win-close" class="win-control" type="button" aria-label="关闭" data-tip="关闭" data-i18n-attr="aria-label:chrome.off;data-tip:chrome.off">
+          <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 第一层：环境折射基底由 body 的多节点网格渐变绘制，无需额外装饰节点 -->
+
+    <div id="app">
+      <!-- 顶部控制舱：默认收起为细条，悬停顶部下拉展开 -->
+      <div id="pod-shell">
+        <div id="pod-peek" aria-hidden="true">
+          <span class="pod-peek-label" data-i18n="pod.hover-to-reveal-controls">悬停展开控制舱</span>
+          <span class="pod-peek-grip"></span>
+        </div>
+        <!-- 计时控件独立于控制舱：收起态以极简小字常驻，悬停展开时恢复大数字 -->
+        <div class="timer-group feature">
+          <button id="timer-trigger" class="timer-trigger" type="button" data-tip="点击开始计时" aria-label="开始计时" data-i18n-attr="data-tip:pod.click-to-start;aria-label:pod.start-timer">
+            <span id="timer-display">30:00</span>
+            <span class="timer-hover-icon" aria-hidden="true">
+              <svg class="timer-icon-start" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+              <svg class="timer-icon-pause" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>
+              <svg class="timer-icon-resume" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.3-5.7" /><path d="M4 4v5h5" /><path d="M10 9l5 3-5 3z" fill="currentColor" stroke="none" /></svg>
+            </span>
+          </button>
+          <div class="phase-block">
+            <div id="phase-track">
+              <div id="phase-fill"></div>
+              <span class="phase-marker" style="left: 16.66%"></span>
+              <span class="phase-marker" style="left: 66.66%"></span>
+            </div>
+            <div id="phase-labels">
+              <span class="phase-label tip-down" data-phase="0" data-tip="0~5 分钟：单和弦特训" data-i18n="pod.warm-up-single-chord" data-i18n-attr="data-tip:pod.min-single-chord-drills">热身 · 单和弦</span>
+              <span class="phase-label tip-down" data-phase="1" data-tip="5~20 分钟：和弦进行转换" data-i18n="pod.main-progressions" data-i18n-attr="data-tip:pod.min-progression-transitions">主练 · 和弦进行</span>
+              <span class="phase-label tip-down" data-phase="2" data-tip="20~30 分钟：全调移调拓展" data-i18n="pod.advanced-transposition" data-i18n-attr="data-tip:pod.min-all-key-transposition">进阶 · 全调移调</span>
+            </div>
+          </div>
+        </div>
+        <header id="control-pod" class="glass">
+        <!-- 计时器占位槽：控制舱内固定留白，展开态计时控件落在此处，不与按钮撞车 -->
+        <div class="timer-slot" aria-hidden="true"></div>
+        <div class="pod-row primary-row">
+          <!-- 节拍器 transport rail：播放、节拍类型、BPM 必须同组，避免跨行找控件 -->
+          <div class="transport-rail" role="group" aria-label="节拍器" data-i18n-attr="aria-label:app.metronome-control">
+            <button id="metro-play" class="btn primary toggle icon transport-play" data-tip="开始 / 暂停节拍（顺带激活声音）" aria-label="播放节拍" data-i18n-attr="data-tip:pod.click-to-start-pause;aria-label:pod.play-beat">
+              <svg class="play-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+              <svg class="pause-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>
+            </button>
+            <select id="metro-style" class="select metro-style" data-tip="节拍类型，选好后点 ▶ 开始" data-i18n-attr="data-tip:pod.beat-type-off-classic">
+              <option value="off" data-i18n="pod.off">关</option>
+              <option value="tick" data-i18n="pod.classic-tick">经典滴答</option>
+              <option value="neoSoul" data-i18n="pod.neo-soul-swing-drums">Neo-Soul 摇摆鼓组</option>
+              <option value="fourFloor" data-i18n="pod.standard-4-4-drums">标准四四拍鼓组</option>
+              <option value="trap" data-i18n="pod.trap-groove-drums">Trap 律动鼓组</option>
+            </select>
+            <div class="bpm-box">
+              <button id="bpm-down" class="btn tiny ghost">−</button>
+              <input id="bpm-slider" type="range" min="40" max="160" step="1" value="65" />
+              <span id="bpm-value" class="bpm-value" data-tip="点击输入 BPM" data-i18n-attr="data-tip:pod.click-to-edit-bpm">65</span>
+              <button id="bpm-up" class="btn tiny ghost">＋</button>
+            </div>
+          </div>
+          <nav class="pod-group" id="mode-group">
+            <button class="capsule" data-mode="free" data-i18n="pod.free-play">自由弹奏</button>
+            <button class="capsule active" data-mode="isolated" data-i18n="pod.chord">单和弦</button>
+            <button class="capsule" data-mode="progression" data-i18n="pod.progressions">和弦进行</button>
+            <button class="capsule" data-mode="score" data-i18n="pod.sight-reading">识谱练习</button>
+            <button class="capsule" data-mode="follow" data-i18n="pod.play-along">跟弹练习</button>
+          </nav>
+
+          <div class="pod-group right-group">
+            <span id="audio-status" class="pill status"><span class="pill-dot"></span><span class="pill-text" data-i18n="pod.activated">待激活</span></span>
+            <span id="midi-status" class="pill status compact-status"><span class="pill-dot"></span><span class="pill-text" data-i18n="pod.midi">未连 MIDI</span></span>
+            <div id="midi-menu" class="midi-menu glass hidden"></div>
+            <button id="kb-settings-btn" class="btn small seg" data-tip="打开配置面板" data-i18n="pod.config" data-i18n-attr="data-tip:pod.chordflow-config-tone-keyboard">配置</button>
+            <div class="more-picker">
+              <button id="more-btn" class="btn small seg" data-tip="移调、输出设备、报告与定制和弦进行" data-i18n="pod.more" data-i18n-attr="data-tip:pod.transpose-audio-output-reports">更多</button>
+              <div id="more-menu" class="more-menu glass hidden">
+                <div class="more-head-row">
+                  <span id="streak-badge" class="seg-badge more-streak" data-tip="30 分钟打卡 · 连胜 3 天解锁礼包" data-i18n-attr="data-tip:app.check-in-streak-tip">🔥 0</span>
+                  <button id="report-open" class="btn small seg more-report" data-tip="今日练习报告与明日推荐" data-i18n="report.report" data-i18n-attr="data-tip:report.open-tip">报告</button>
+                </div>
+                <div class="more-control-row" data-tip="全局移调（半音）" data-i18n-attr="data-tip:pod.global-transpose-semitones">
+                  <div class="shift-box">
+                    <span class="shift-label" data-i18n="pod.transpose">移调</span>
+                    <button id="transpose-down" class="btn tiny ghost">−</button>
+                    <span id="transpose-value">0</span>
+                    <button id="transpose-up" class="btn tiny ghost">＋</button>
+                  </div>
+                </div>
+                <button type="button" id="audio-output-status" class="pill status compact-status more-item more-output" data-tip="切换音频输出设备" aria-label="音频输出设备" data-i18n-attr="data-tip:pod.click-to-switch-audio;aria-label:pod.audio-output-device">
+                  <span class="more-item-label" data-i18n="pod.audio-output">输出设备</span>
+                  <span class="pill-dot"></span>
+                  <span class="pill-text" data-i18n="pod.system-default">系统默认</span>
+                </button>
+                <div class="more-separator" aria-hidden="true"></div>
+                <button id="editor-open" class="btn small seg more-item" data-tip="创建并保存你自己的和弦进行" data-i18n="editor.customize" data-i18n-attr="data-tip:editor.create-and-save">定制和弦进行</button>
+                <div class="more-version-row">
+                  <span id="more-version-label" data-i18n="pod.version">版本</span>
+                  <span id="more-version-value" class="more-version-value"></span>
+                </div>
+              </div>
+              <div id="audio-output-menu" class="midi-menu glass hidden"></div>
+            </div>
+            <button id="theme-toggle" class="btn small seg icon" data-tip="切换日间 / 夜间主题" aria-label="切换日间 / 夜间主题" data-i18n-attr="data-tip:pod.switch-light-dark-theme;aria-label:pod.switch-light-dark-theme">
+              <svg class="icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" />
+              </svg>
+              <svg class="icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.5 14.3A8.5 8.5 0 1 1 9.7 3.5a7 7 0 0 0 10.8 10.8Z" />
+              </svg>
+            </button>
+            <!-- 低频键盘设置：键数 / 八度偏移 / 判定 / 力度感应 -->
+            <div id="kb-settings-panel" class="kb-popover glass hidden">
+              <div class="kb-pop-brand">
+                <strong>ChordFlow</strong>
+                <span data-i18n="pod.go-with-the-chord">顺其自然，顺其和弦。</span>
+              </div>
+              <div id="kb-settings-body" class="kb-pop-body"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pod-row options-row">
+          <!-- 单和弦：两层控制台（策略层 + 层级化范围层），替代原先五个平行下拉 -->
+          <div class="pod-group mode-options iso-console" id="isolated-options">
+            <button id="iso-console-toggle" class="btn small toggle iso-console-trigger" data-tip="展开训练策略与练习范围（点击收起）" data-i18n-attr="data-tip:mode.expand-training-strategy-practice">
+              <span id="iso-console-summary" data-i18n="app.same-root-change-colour-intermediate">同根音 · 换色彩 · 中等</span>
+            </button>
+            <button id="blind-toggle" class="btn small toggle" data-tip="隐藏键位提示，凭听觉与手型寻找和弦" data-i18n="pod.ear-training-off" data-i18n-attr="data-tip:pod.hide-key-hints-find">盲听：关</button>
+
+            <!-- 统一控制台浮层：策略层 + 范围层，点上方按钮开合 -->
+            <div id="iso-console-pop" class="iso-console-pop glass hidden">
+            <!-- 第一层：训练策略——决定"怎么变"，并联动第二层展示哪些范围维度 -->
+            <div class="strategy-row" id="iso-strategy" role="group" aria-label="训练策略" data-i18n-attr="aria-label:mode.training-strategy">
+              <button class="strategy-chip on" data-submode="sameRoot" data-tip="低音不动，换大三 / 小三 / 属七色彩" data-i18n="mode.pin-the-root-swap" data-i18n-attr="data-tip:mode.bass-stays-put-while">钉住根音 · 换色彩</button>
+              <button class="strategy-chip" data-submode="fixedQuality" data-tip="同一色彩走遍十二个根音" data-i18n="mode.hold-the-colour-walk" data-i18n-attr="data-tip:mode.take-one-colour-across">守住色彩 · 走根音</button>
+              <button class="strategy-chip" data-submode="fixedShape" data-tip="随机色彩，根音按顺序走" data-i18n="mode.random-draw-quick-reply" data-i18n-attr="data-tip:mode.colour-drawn-at-random">随机出题 · 快反应</button>
+              <button class="strategy-chip" data-submode="variantScan" data-tip="同一和弦轮换密集、开放、转位等手型" data-i18n="mode.one-chord-new-shapes" data-i18n-attr="data-tip:mode.one-chord-close-open">同和弦 · 换手型</button>
+            </div>
+
+            <!-- 第二层：练习范围——按乐理层级自上而下：池 ⊃ 色彩族 ⊃ 品质，根音与品质正交，转位修饰低音 -->
+            <!-- 浮层内禁止嵌套卡片（卡片规范）：纯分组布局，标题 + 分隔线，不挂 glass -->
+            <div class="range-console">
+              <div class="range-head">
+                <span class="range-title" data-i18n="mode.practice-scope">练习范围</span>
+                <span class="range-summary" id="iso-range-summary" data-i18n="mode.intermediate-all">中等 · 全部</span>
+                <div class="head-streak">
+                  <span class="head-streak-label" data-i18n="app.reinforce">巩固</span>
+                  <div class="octave-stepper" id="iso-streak-stepper" data-tip="弹对后连对几次才切换（0 = 立即）" data-i18n-attr="data-tip:mode.holds-to-confirm-before">
+                    <button id="iso-streak-down" class="btn tiny ghost" aria-label="减少巩固次数" data-i18n-attr="aria-label:mode.fewer-confirm-holds">−</button>
+                    <span id="iso-streak-label" data-i18n="app.streak-5-times">5 次</span>
+                    <button id="iso-streak-up" class="btn tiny ghost" aria-label="增加巩固次数" data-i18n-attr="aria-label:mode.more-confirm-holds">+</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ① 难度档：最外层容器，决定可用品质全集 -->
+              <div class="range-tier">
+                <span class="tier-label"><b>①</b> <span data-i18n="mode.chord-pool">和弦池</span></span>
+                <div class="tier-chips" id="iso-tier-chips">
+                  <button class="range-chip" data-tier="beginner" data-i18n="mode.beginner">新手</button>
+                  <button class="range-chip on" data-tier="intermediate" data-i18n="mode.intermediate">中等</button>
+                  <button class="range-chip" data-tier="expert" data-i18n="mode.expert">专家</button>
+                </div>
+              </div>
+
+              <!-- ② 色彩族：颜色编码，选中后第三层淡入该族品质（族 ⊃ 品质） -->
+              <div class="range-tier family-tier">
+                <span class="tier-label"><b>②</b> <span data-i18n="mode.colour-family">色彩族</span></span>
+                <div class="tier-chips family-chips" id="iso-family-chips">
+                  <button class="family-chip on" data-family="all" data-i18n="mode.all">全部</button>
+                  <button class="family-chip fam-major" data-family="major" data-i18n="mode.major">大三</button>
+                  <button class="family-chip fam-minor" data-family="minor" data-i18n="mode.minor">小三</button>
+                  <button class="family-chip fam-dominant" data-family="dominant" data-i18n="mode.dominant-7th">属七</button>
+                  <button class="family-chip fam-altered" data-family="altered" data-i18n="mode.altered-aug">变化 / 增</button>
+                  <button class="family-chip fam-diminished" data-family="diminished" data-i18n="mode.diminished-half-dim">减 / 半减</button>
+                  <button class="family-chip fam-sus" data-family="sus" data-i18n="mode.sus-open">挂留 / 开放</button>
+                </div>
+              </div>
+
+              <!-- ③ 具体品质：随色彩族联动，颜色继承族色 -->
+              <div class="range-tier quality-tier" id="iso-quality-tier">
+                <span class="tier-label"><b>③</b> <span data-i18n="mode.exact-quality">具体品质</span> <span class="tier-note" id="iso-quality-note"></span></span>
+                <div class="tier-chips quality-chips" id="iso-quality-chips"></div>
+              </div>
+
+              <!-- ④ 根音格：正交维度；换根音策略下退为只读进度显示 -->
+              <div class="range-tier root-tier">
+                <span class="tier-label"><b>④</b> <span data-i18n="mode.root">根音</span> <span class="tier-note" id="iso-root-note" data-i18n="mode.pick-a-starting-root">选起点</span></span>
+                <div class="tier-chips root-chips" id="iso-root-chips"></div>
+              </div>
+
+              <!-- ⑤ 推进方式：换根音策略的顺序/随机/四度圈 -->
+              <div class="range-tier cycle-tier" id="iso-cycle-tier">
+                <span class="tier-label"><b>⑤</b> <span data-i18n="mode.progression">推进</span></span>
+                <div class="tier-chips" id="iso-cycle-chips">
+                  <button class="range-chip on" data-cycle="seq" data-i18n="mode.sequential">顺序</button>
+                  <button class="range-chip" data-cycle="random" data-i18n="mode.shuffle">洗牌</button>
+                  <button class="range-chip" data-cycle="circle4" data-i18n="mode.circle-of-fourths">四度圈</button>
+                </div>
+              </div>
+
+            </div><!-- /.range-console -->
+            </div><!-- /.iso-console-pop -->
+          </div>
+
+          <!-- 进行循环模式选项 -->
+          <div class="pod-group mode-options hidden" id="progression-options">
+            <select id="prog-key-tonic" class="select" data-tip="按起始和弦推断主音；全部 = 不过滤" data-i18n-attr="data-tip:app.key-filter-tonic-inferred">
+              <option value="-1" data-i18n="app.key-all">调性：全部</option>
+              <option value="0">C</option><option value="1">C#</option><option value="2">D</option>
+              <option value="3">Eb</option><option value="4">E</option><option value="5">F</option>
+              <option value="6">F#</option><option value="7">G</option><option value="8">Ab</option>
+              <option value="9">A</option><option value="10">Bb</option><option value="11">B</option>
+            </select>
+            <select id="prog-key-mode" class="select" data-tip="按起始和弦大小调筛选；全部 = 不过滤" data-i18n-attr="data-tip:app.filter-progressions-by-first">
+              <option value="all" data-i18n="app.colour-all">色彩：全部</option>
+              <option value="major" data-i18n="app.major-key">大调色彩</option>
+              <option value="minor" data-i18n="app.minor-key">小调色彩</option>
+            </select>
+            <div class="library-picker" id="library-picker">
+              <button type="button" id="library-select-trigger" class="select library-select-trigger" data-tip="和弦进行" aria-haspopup="listbox" aria-expanded="false" data-i18n-attr="data-tip:pod.progressions">
+                <span id="library-select-label" class="library-select-label" data-i18n="pod.progressions">和弦进行</span>
+                <span class="library-select-arrow" aria-hidden="true">▾</span>
+              </button>
+              <select id="library-select" class="hidden" tabindex="-1" aria-hidden="true"></select>
+              <div id="library-select-menu" class="library-menu hidden" role="listbox"></div>
+            </div>
+            <div class="octave-stepper" id="preview-octave-stepper" data-tip="演示音高偏移（八度）" data-i18n-attr="data-tip:app.demo-pitch-shift-octaves">
+              <button id="preview-octave-down" class="btn tiny ghost" aria-label="降低八度" data-i18n-attr="aria-label:app.octave-down">−</button>
+              <span id="preview-octave-label" data-i18n="app.current-root-c3">当前根音：C3</span>
+              <button id="preview-octave-up" class="btn tiny ghost" aria-label="升高八度" data-i18n-attr="aria-label:app.octave-up">+</button>
+            </div>
+            <button id="ramp-toggle" class="btn small toggle" data-tip="连续 4 遍无卡顿循环后 BPM +2" data-i18n="app.auto-tempo-off" data-i18n-attr="data-tip:app.after-4-clean-loops">自动提速：关</button>
+          </div>
+
+          <!-- 识谱练习选项：原本藏在顶栏「配置」浮层里，直接摆到主界面控制舱第二行，
+               节奏读谱 / 小节重复 / 重复容错 与当前谱面同屏可见，不用再翻配置 -->
+          <div class="pod-group mode-options hidden" id="score-options" role="group" aria-label="识谱练习设置" data-i18n-attr="aria-label:app.sight-reading-settings">
+            <div id="score-config" class="score-config"></div>
+          </div>
+
+        </div>
+        </header>
+      </div>
+
+      <!-- 中部：和弦信息浮岛 -->
+      <main id="stage">
+        <!-- 完成浮字挂在 stage 而非浮岛滚动容器：光晕不会被 overflow 裁掉 -->
+        <div id="cycle-complete-hint" class="cycle-complete hidden" aria-live="polite"></div>
+        <section id="chord-island" class="glass">
+          <div class="penalty-banner" aria-live="assertive" data-i18n="app.penalty-triggered">进入惩罚模式</div>
+          <span id="family-hint" class="family-hint hidden" aria-live="polite"></span>
+          <!-- 跨环节「猜」提示：低噪声浮层，脱离文档流，不挤压五线谱与主符号 -->
+          <div id="arpeggio-guess" class="arpeggio-guess hidden" aria-live="polite">
+            <span class="ag-text" id="arpeggio-guess-text"></span>
+            <button id="arpeggio-guess-btn" class="btn small primary ag-btn" type="button"></button>
+            <span class="ag-text ag-sub" id="arpeggio-guess-sub"></span>
+            <button id="arpeggio-guess-close" class="ag-close" type="button" data-tip="关闭提示" aria-label="关闭提示" data-i18n-attr="data-tip:app.dismiss-hint;aria-label:app.dismiss-hint">×</button>
+            <i class="ag-progress" aria-hidden="true"></i>
+          </div>
+          <div id="iso-panel">
+            <div class="chord-symbol" id="iso-symbol">—</div>
+            <div class="chord-roman" id="iso-roman"></div>
+            <div id="variant-dots" class="variant-dots hidden"></div>
+            <span id="iso-variant" class="variant-badge hidden"></span>
+            <div class="note-row" id="iso-notes"></div>
+            <div id="iso-move" class="move-hint hidden"></div>
+            <div class="mode-hint" id="iso-hint" data-i18n="mode.listen-first-then-play">先听一遍再弹：空格试听，按稳和弦保持片刻</div>
+            <div class="starter-guide" id="starter-guide">
+              <button id="audio-activate" class="btn primary" type="button" data-i18n="pod.enable-sound">开启声音 →</button>
+              <span class="starter-tip" data-i18n="app.midi-keyboard-use">没有 MIDI 键盘？切到英文输入法，用电脑键盘 A W S E D F T G Y H U J K O L P ; 也能练</span>
+            </div>
+            <div class="blind-hint hidden" id="blind-hint" data-i18n="pod.ear-training-target-keys">盲听模式：目标键位已隐藏，请凭听觉与手型寻找和弦</div>
+          </div>
+          <!-- 弹对反馈固定在主卡片底部，不随信息和弦布局变化而跳动 -->
+          <div id="iso-feedback" class="iso-feedback hidden">
+            <span class="streak-text"><span data-i18n="mode.correct-streak">弹对了！连续</span> <b id="iso-streak">0</b>/<span id="iso-streak-target">5</span></span>
+            <button id="iso-next-btn" class="btn small primary" data-i18n="mode.next-chord">下一和弦</button>
+            <button id="iso-stay-btn" class="btn small ghost" data-i18n="mode.stay">留在这里</button>
+            <span class="streak-hint" data-i18n="mode.auto-advance-after">不做选择时，连对 3 次将自动切换</span>
+          </div>
+          <div id="prog-panel" class="hidden">
+            <!-- 磁带式纵向带：一条真实的和弦带，窗口只露「上一格 / 当前 / 下一格」。
+                 切换时整条带子滚一格，位移是真实发生的，不是内容淡入淡出。
+                 行由 app.ts 按显示组（相邻同和弦合并后）渲染：当前行是原来的大字，
+                 邻行只留级数与字母并缩小、压暗，层次来自信息量与字号，不靠模糊。 -->
+            <div class="prog-tape" id="prog-tape">
+              <div class="prog-tape-track" id="prog-tape-track"></div>
+            </div>
+            <!-- 带子说的是「走到哪」，这一层说的是「这只和弦怎么弹」：音名与力度常驻不动 -->
+            <div class="prog-detail">
+              <div class="prog-dynamics hidden" id="prog-dynamics">
+                <span class="dyn-level" id="prog-dyn-level" data-tip="力度记号" data-i18n-attr="data-tip:app.dynamics-marking">mf</span>
+                <span class="dyn-mood" id="prog-dyn-mood"></span>
+                <span class="dyn-contour" id="prog-dyn-contour"></span>
+              </div>
+              <div class="hands" id="prog-notes">
+                <span class="hand lh" id="prog-lh"></span>
+                <span class="hand rh" id="prog-rh"></span>
+              </div>
+            </div>
+            <div id="chips"></div>
+            <div class="prog-hint-row">
+              <span class="chips-shift-note hidden" id="chips-shift-note"></span>
+              <div class="mode-hint" id="prog-hint" data-i18n="app.advances-after-a-correct">弹对当前和弦后自动流转；开启节拍器时按拍自动推进</div>
+            </div>
+          </div>
+          <div id="free-panel" class="free-panel hidden">
+            <div class="next-label" data-i18n="app.live-detection">实时识别</div>
+            <div class="chord-symbol" id="free-symbol" data-kind="empty">—</div>
+            <div class="chord-roman" id="free-notes"></div>
+            <div id="piano-roll" class="piano-roll" aria-hidden="true"></div>
+            <!-- 常驻说明；自由弹奏的「猜」提示出现时覆盖它（见 app.ts showGuessHint），提示收起后再露出来 -->
+            <div id="free-guess-slot" class="free-guess-slot">
+              <span class="free-guess-default" data-i18n="app.not-sure-what-you-re-playing">不知道在弹的是什么？没关系，你只需要跟着感觉走，我会告诉你。</span>
+            </div>
+          </div>
+          <div id="score-panel" class="score-panel hidden">
+            <div class="score-head">
+              <span class="score-title" id="score-title">—</span>
+              <span class="score-progress" id="score-progress">0 / 0</span>
+            </div>
+            <div id="score-sheet" class="score-sheet" aria-label="五线谱练习谱面" data-i18n-attr="aria-label:score.sheet-aria"></div>
+            <div class="score-controls">
+              <div id="score-presets" class="score-presets"></div>
+              <label class="btn small ghost score-import-label" data-tip="导入 XML / MusicXML 曲谱" data-i18n-attr="data-tip:score.import-score-xml-musicxml">
+                <span data-i18n="score.import-score-xml">导入曲谱（xml）</span><input type="file" id="score-import" accept=".musicxml,.xml" class="hidden-input" />
+              </label>
+              <button id="score-reset" class="btn small ghost" data-i18n="score.reset">重置</button>
+              <button id="score-prev" class="btn small ghost" data-i18n="score.prev-note">上一音</button>
+              <button id="score-next" class="btn small ghost" data-i18n="score.next-note">下一音</button>
+            </div>
+            <div class="score-beat-hint" id="score-beat-hint" data-i18n="score.rhythm-reading-on-start">节奏读谱开启后，用顶栏 ▶ 启动节拍器跟拍；BPM 决定音符时长</div>
+            <div class="mode-hint" id="score-hint" data-i18n="score.read-and-play-pressing">看谱弹琴：按下亮起的音符会显示确认光带，弹对自动前进</div>
+          </div>
+          <div id="follow-panel" class="follow-panel hidden">
+            <div class="follow-head">
+              <span class="follow-file" id="follow-file" data-i18n="follow.file-imported">未导入文件</span>
+              <span class="follow-title" id="follow-title" data-i18n="follow.play-along">MIDI 跟弹</span>
+              <div class="follow-right">
+                <span class="follow-progress" id="follow-progress" data-i18n="follow.file">未导入</span>
+                <span class="follow-detected hidden" id="follow-detected" aria-live="polite"></span>
+              </div>
+            </div>
+            <div id="follow-canvas-wrap" class="follow-canvas-wrap" aria-label="MIDI 钢琴卷帘" data-i18n-attr="aria-label:follow.roll-aria">
+              <canvas id="follow-roll" class="follow-canvas"></canvas>
+              <canvas id="follow-overlay" class="follow-canvas"></canvas>
+              <button id="follow-convert" class="follow-convert hidden" type="button" data-tip="把 A–B 区间转成定制和弦进行" data-i18n-attr="data-tip:follow.turn-the-current"><span data-i18n="follow.turn-into-progression">转成进行</span></button>
+            </div>
+            <div class="follow-controls" id="follow-controls" data-transport="idle">
+              <!-- 单行控制台：音源 → 传输两键（▶/⏸ 二合一 + ⏹）→ 状态 → 速度 → 跟节拍器 → 循环（A–B 勾选后展开）→ 左右手 -->
+              <div class="fc-group fc-source" role="group" aria-label="音源" data-i18n-attr="aria-label:follow.source">
+                <span class="fc-group-label" data-i18n="follow.source">音源</span>
+                <label class="btn small ghost fc-import" data-tip="导入 MIDI（仅在本机读取）" data-i18n-attr="data-tip:follow.import-midi-mid-midi">
+                  <span id="follow-import-label" data-i18n="follow.import">导入</span>
+                  <input type="file" id="follow-import" accept=".mid,.midi,audio/midi" class="hidden-input" />
+                </label>
+                <button id="follow-demo" class="btn small ghost" type="button" data-tip="载入原创示例曲《冬日絮语》片段" data-i18n="follow.demo" data-i18n-attr="data-tip:follow.load-an-excerpt">示例</button>
+                <div class="follow-track-picker" id="follow-track-picker">
+                  <button id="follow-track-button" class="select follow-track" type="button" aria-haspopup="true" aria-expanded="false" data-tip="选择要跟弹的轨道（自选至少两条）" data-i18n-attr="data-tip:follow.choose-tracks-to-follow">
+                    <span id="follow-track-label" data-i18n="follow.all-tracks-merged">全部轨道（合并）</span><span class="follow-track-caret">▾</span>
+                  </button>
+                  <div class="follow-track-menu glass hidden" id="follow-track-menu">
+                    <label class="follow-track-option all"><input id="follow-track-all" type="checkbox" /><span data-i18n="follow.all-tracks-merged">全部轨道（合并）</span></label>
+                    <div class="follow-track-list" id="follow-track-list"></div>
+                    <div class="follow-track-foot" id="follow-track-count"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="fc-transport" role="group" aria-label="播放控制" data-i18n-attr="aria-label:follow.playback-controls">
+                <button id="follow-play" class="fc-btn fc-play" type="button" aria-label="播放" data-tip="播放（空格）" data-i18n-attr="aria-label:follow.play;data-tip:follow.play-space">
+                  <svg class="fc-icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.1a.6.6 0 0 1 .92-.5l6.5 4.9a.6.6 0 0 1 0 .96l-6.5 4.9a.6.6 0 0 1-.92-.5z" /></svg>
+                  <svg class="fc-icon-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.4 3.4h1.7v9.2H5.4zM8.9 3.4h1.7v9.2H8.9z" /></svg>
+                  <span class="fc-btn-text" id="follow-play-label" data-i18n="follow.play">播放</span>
+                </button>
+                <button id="follow-stop" class="fc-btn" type="button" aria-label="停止" data-tip="停止并回到 A 小节" disabled data-i18n-attr="aria-label:follow.stop;data-tip:follow.stop-and-rewind">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.6 4.6h6.8v6.8H4.6z" /></svg>
+                  <span class="fc-btn-text" data-i18n="follow.stop">停止</span>
+                </button>
+              </div>
+              <span class="fc-state" id="follow-state" data-i18n="follow.ready">待播放</span>
+              <label class="fc-field fc-speed" data-tip="原速 × 百分比，上限 160 BPM" data-i18n-attr="data-tip:follow.playback-speed-midi-tempo">
+                <span class="fc-label" data-i18n="follow.speed">速度</span>
+                <input id="follow-speed" type="range" min="50" max="125" step="5" value="100" />
+                <span class="fc-value" id="follow-speed-label">100%</span>
+              </label>
+              <label class="fc-toggle" data-tip="跟随软件节拍器；关闭则按 MIDI 原速" data-i18n-attr="data-tip:follow.follow-the-app-metronome">
+                <input id="follow-click" type="checkbox" aria-label="跟节拍器"  data-i18n-attr="aria-label:follow.metronome"/><span data-i18n="follow.metronome">跟节拍器</span>
+              </label>
+              <div class="fc-group" role="group" aria-label="循环练习" data-i18n-attr="aria-label:follow.b-loop-practice">
+                <span class="fc-group-label" data-i18n="follow.b-loop">循环</span>
+                <label class="fc-toggle" data-tip="只在 A–B 小节间循环" data-i18n-attr="data-tip:follow.repeat-only-between-bars">
+                  <input id="follow-loop" type="checkbox" aria-label="A–B 循环"  data-i18n-attr="aria-label:follow.b-loop-2"/>
+                </label>
+                <label class="follow-range collapsible" id="follow-ab" data-tip="循环起止小节（第 1 小节起算）" data-i18n-attr="data-tip:follow.loop-start-and-end">
+                  <span class="follow-range-label">A</span><input id="follow-loop-a" type="number" min="1" step="1" value="1" aria-label="循环起点小节"  data-i18n-attr="aria-label:follow.loop-start-bar"/><span class="follow-range-label">B</span><input id="follow-loop-b" type="number" min="2" step="1" value="2" aria-label="循环终点小节"  data-i18n-attr="aria-label:follow.loop-end-bar"/>
+                </label>
+                <label class="fc-field" data-tip="起播前的预备拍，给你时间把手放上琴键" data-i18n-attr="data-tip:follow.count-in-before-playback">
+                  <span class="fc-label" data-i18n="follow.count">预备</span>
+                  <select id="follow-countin" class="select narrow">
+                    <option value="0" data-i18n="follow.bars">0 小节</option>
+                    <option value="1" selected data-i18n="follow.bar">1 小节</option>
+                    <option value="2" data-i18n="follow.bars-2">2 小节</option>
+                  </select>
+                </label>
+              </div>
+              <div class="fc-group" role="group" aria-label="左右手分配" data-i18n-attr="aria-label:follow.hand-split">
+                <span class="fc-group-label" data-i18n="follow.hands">左右手</span>
+                <select id="follow-split-mode" class="select narrow" data-tip="左右手分界：自动或手动指定" data-i18n-attr="data-tip:follow.hand-split-detect">
+                  <option value="auto" selected data-i18n="follow.auto">自动识别</option>
+                  <option value="custom" data-i18n="follow.custom">自定义</option>
+                </select>
+                <select id="follow-split-point" class="select narrow hidden" data-tip="左右手分界音" data-i18n-attr="data-tip:follow.hand-split-note">
+                  <option value="48" data-i18n="follow.split-at-c3">C3 分界</option>
+                  <option value="60" selected data-i18n="follow.split-at-c4">C4 分界</option>
+                  <option value="72" data-i18n="follow.split-at-c5">C5 分界</option>
+                </select>
+              </div>
+            </div>
+            <div class="mode-hint hidden" id="follow-hint"></div>
+          </div>
+          <div class="island-foot">
+            <div id="beat-dots" class="hidden"></div>
+            <span id="metro-align-hint" class="metro-align-hint hidden"></span>
+            <label id="preview-loop" class="preview-loop hidden" data-tip="演示循环次数（1-64）" data-i18n-attr="data-tip:app.preview-loop-count">
+              <span class="preview-loop-word">loop</span>
+              <input id="preview-loop-input" class="preview-loop-input" type="text" inputmode="numeric" maxlength="2" value="1" aria-label="演示循环次数（1-64）"  data-i18n-attr="aria-label:app.preview-loop-count"/>
+              <span id="preview-loop-progress" class="preview-loop-progress hidden"></span>
+            </label>
+            <button id="preview-btn" class="btn primary" data-i18n="app.play-demo-space">听示范音（空格）</button>
+            <button id="full-jingle-btn" class="btn small ghost" type="button" data-i18n="app.play-intro-music">试听开场音乐</button>
+            <div class="jingle-skip-hint hidden" id="jingle-skip-hint" data-i18n="app.welcome-theme-playing-click">欢迎曲播放中 —— 点击任意处或按任意键跳过</div>
+          </div>
+        </section>
+      </main>
+
+      <!-- 底部：虚拟钢琴层（高对比实体质感） -->
+      <footer id="keyboard-dock">
+        <!-- 快反应计时条：只在「随机出题 · 快反应」策略下走一次，首音命中即淡出 -->
+        <div id="react-bar" aria-hidden="true"></div>
+        <div id="piano"></div>
+      </footer>
+    </div>
+
+    <!-- 轻提示条：非标 MIDI 设备适配等信息。
+         三级反馈（信息 / 需操作 / 错误）自动判定；× 按钮、点击胶囊外、Esc 三条关闭途径；
+         悬停暂停倒计时。播报职责放在 #toast-text 上，避免读屏把 × 按钮也念出来。 -->
+    <div id="toast" class="toast glass hidden">
+      <span id="toast-text" role="status" aria-live="polite"></span>
+      <button id="toast-close" class="toast-close" type="button" data-tip="关闭提示" aria-label="关闭提示" data-i18n-attr="data-tip:app.dismiss-hint;aria-label:app.dismiss-hint">×</button>
+      <i id="toast-progress" class="toast-progress" aria-hidden="true"></i>
+    </div>
+
+    <!-- 彩蛋：整轮完成 / 首次解开惩罚时弹一次，点击任意处收起 -->
+    <div id="flow-easter-egg" class="flow-egg hidden" role="status">
+      <div class="flow-egg-card glass">
+        <div class="flow-egg-mark">✦</div>
+        <p class="flow-egg-msg" id="flow-egg-msg"></p>
+        <span class="flow-egg-tip" id="flow-egg-tip" data-i18n="app.tap-anywhere-to-carry">点任意处继续</span>
+      </div>
+    </div>
+
+    <!-- 窄屏兜底：控制舱收起且右侧按钮被裁时，右上角常驻的配置入口 -->
+    <button id="kb-settings-fixed" class="btn small seg" data-tip="ChordFlow 配置" aria-label="配置" data-i18n="pod.config" data-i18n-attr="data-tip:app.chordflow-settings;aria-label:pod.config">配置</button>
+
+    <!-- 小窗口提醒：非阻塞浮条，提示最大化以获得完整布局 -->
+    <div id="window-size-alert" class="window-size-alert hidden" role="status" aria-live="polite">
+      <svg class="wsa-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span class="wsa-text" data-i18n="chrome.window-is-small-maximize">窗口较小，建议最大化以获得完整布局</span>
+      <button id="maximize-now" class="btn small primary" data-i18n="app.maximize-now">立即最大化</button>
+      <button id="dismiss-size-alert" class="btn small ghost" aria-label="关闭提醒" data-i18n-attr="aria-label:app.dismiss-reminder">✕</button>
+    </div>
+
+    <!-- 实时按键力度条：按下琴键时弹出，松开全部琴键后隐藏 -->
+    <div id="velocity-meter" class="meter-hidden" aria-hidden="true">
+      <div class="vm-fill" id="vm-fill"></div>
+    </div>
+
+    <!-- 定制和弦进行编辑器（居中玻璃浮层） -->
+    <div id="editor-modal" class="modal hidden">
+      <div class="modal-panel glass">
+        <header class="modal-header">
+          <h2 data-i18n="editor.custom-progression-editor">定制和弦进行编辑器</h2>
+          <button id="editor-close" class="btn small ghost">✕</button>
+        </header>
+        <div class="editor-add">
+          <!-- 全部用自绘现代选择器，与已添加和弦行共用同一份选项表，语言切换时同步重建 -->
+          <button type="button" id="editor-root" class="select editor-select-trigger" data-default="0"></button>
+          <button type="button" id="editor-quality" class="select editor-select-trigger" data-default="maj"></button>
+          <button type="button" id="editor-meter" class="select editor-select-trigger" data-default="4/4"></button>
+          <button type="button" id="editor-beats" class="select editor-select-trigger" data-default="4"></button>
+          <button type="button" id="editor-rhythm" class="select editor-select-trigger" data-default="arpeggio4"></button>
+          <button type="button" id="editor-dynamics" class="select editor-select-trigger" data-default="auto"></button>
+          <button id="editor-add" class="btn small primary" data-i18n="editor.add-chord">添加和弦</button>
+        </div>
+        <div id="editor-map" class="editor-map"></div>
+        <div id="editor-editing-bar" class="editor-editing-bar hidden">
+          <span id="editor-editing-text"></span>
+          <button id="editor-cancel-edit" class="btn tiny ghost" type="button" data-i18n="editor.cancel-edit">取消编辑</button>
+        </div>
+        <ul id="editor-list"></ul>
+        <div class="editor-actions">
+          <input id="editor-name" class="text-input" placeholder="输入进行名称，如：我的深夜漫步"  data-i18n-attr="placeholder:editor.name-your-progression-e"/>
+          <button id="editor-preview" class="btn small" data-i18n="editor.preview-all">整段试听</button>
+          <button id="editor-save-as-new" class="btn small hidden" type="button" data-i18n="editor.save-as-new">另存为新进行</button>
+          <button id="editor-save" class="btn small primary" data-i18n="editor.save-progression">保存进行</button>
+        </div>
+        <div class="saved-library">
+          <div class="saved-library-head">
+            <span><span data-i18n="editor.my-progressions">我的进行</span> <b id="saved-count">0</b></span>
+            <span class="saved-library-tip" data-i18n="editor.export-or-delete-saved">逐条导出、删除已保存的自建进行</span>
+          </div>
+          <ul id="saved-list"></ul>
+        </div>
+        <div class="editor-share">
+          <div class="share-row">
+            <button id="share-export" class="btn small ghost" data-tip="导出 JSON 并复制分享码" data-i18n="app.export-all" data-i18n-attr="data-tip:app.download-custom-chord-progressions">导出全部</button>
+            <button id="share-import-btn" class="btn small ghost" data-tip="粘贴 JSON 文件内容或分享码导入" data-i18n="app.import-2" data-i18n-attr="data-tip:app.import-pasted-json">导入和弦进行</button>
+          </div>
+          <div id="share-import-panel" class="share-import hidden">
+            <textarea id="share-textarea" class="share-textarea" placeholder="粘贴分享码（ChoFlo: 开头）或 JSON 文件内容…" data-i18n-attr="placeholder:app.paste-a-choflo-share"></textarea>
+            <button id="share-import-confirm" class="btn small primary" data-i18n="app.confirm-import">确认导入</button>
+          </div>
+          <div id="share-result" class="share-result hidden"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="report-modal" class="modal hidden">
+      <div class="modal-panel glass report-panel">
+        <header class="modal-header">
+          <h2 data-i18n="report.today-report">今日练习报告</h2>
+          <button id="report-close" class="btn small ghost">✕</button>
+        </header>
+        <div class="report-body">
+        <div id="session-summary" class="session-summary hidden"></div>
+        <div class="report-summary">
+          <div class="report-stat"><b id="rp-seconds">0</b><span data-i18n="report.min">分钟</span></div>
+          <div class="report-stat"><b id="rp-ok">0</b><span data-i18n="report.correct">弹对</span></div>
+          <div class="report-stat"><b id="rp-err">0</b><span data-i18n="report.wrong">弹错</span></div>
+          <div class="report-stat"><b id="rp-streak">🔥 0</b><span data-i18n="report.streak-days">连胜天数</span></div>
+          <div class="report-stat"><b id="rp-week">0/5</b><span data-i18n="report.week">本周打卡</span></div>
+        </div>
+        <div class="report-section">
+          <h3 data-i18n="report.mastery">今日掌握度</h3>
+          <div id="rp-strongest" class="report-list"></div>
+        </div>
+        <div class="report-section">
+          <h3 data-i18n="report.weak-spots-forgetting-curve">薄弱环节（遗忘曲线提示）</h3>
+          <div id="rp-weakest" class="report-list"></div>
+        </div>
+        <div class="report-section">
+          <h3 data-i18n="report.tomorrow-practice">明日推荐练习</h3>
+          <div id="rp-recommend" class="report-list"></div>
+        </div>
+        <div class="report-section">
+          <h3 data-i18n="report.learning-path">进阶路径</h3>
+          <div id="rp-stage" class="report-list"></div>
+          <div id="rp-stage-gap" class="report-list"></div>
+        </div>
+        <div id="rp-unlock" class="report-unlock hidden"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新手引导：5 步模态窗，复用 .modal 液态过渡系统切换步骤 -->
+    <div id="onboarding-modal" class="modal hidden">
+      <div class="modal-panel glass onboarding-panel">
+        <header class="modal-header">
+          <h2 id="onboarding-title" data-i18n="tour.welcome-title">欢迎来到 ChordFlow</h2>
+          <button id="onboarding-close" class="btn small ghost" aria-label="跳过引导" data-i18n-attr="aria-label:app.skip-tour">✕</button>
+        </header>
+        <div id="onboarding-dots" class="onboarding-dots" aria-hidden="true"></div>
+        <div id="onboarding-body" class="onboarding-body"></div>
+        <footer class="onboarding-footer">
+          <button id="onboarding-skip" class="btn small ghost" data-i18n="app.skip-tour">跳过引导</button>
+          <div class="onboarding-nav">
+            <button id="onboarding-prev" class="btn small ghost" data-i18n="app.back">上一步</button>
+            <button id="onboarding-next" class="btn small primary" data-i18n="app.continue">下一步</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

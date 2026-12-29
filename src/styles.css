@@ -1,0 +1,7840 @@
+/* ============================================================
+   全天候双态 Liquid Glass UI
+   三层景深：① 环境折射基底 ② 悬浮玻璃控件 ③ 高对比实体钢琴层
+   主题切换：根节点 data-theme="light" | "dark" + CSS 自定义变量
+   ============================================================ */
+
+/* VexFlow 5 的符头/谱号为 SMuFL 字形，必须本地加载 Bravura，避免离线时只有符干 */
+@font-face {
+  font-family: 'Bravura';
+  src: url('/fonts/bravura.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+}
+
+:root {
+  /* ---- 卡片规范（三级模型，禁止同级 ≥3 卡）----
+     一级卡（每屏 ≤3）：--radius-lg（控制舱 / 浮岛 / 键盘层）+ 临时浮层 --radius-popover
+     浮层内部禁止再套卡片：分块用标题 + 分隔线，列表条目用分隔线 + 悬停底色
+     控件与行内元素统一 --radius-ctl，杜绝 8/9/10/12/14 多档近似值并存 */
+  --radius-lg: 24px;
+  --radius-md: 16px;
+  --radius-ctl: 10px;
+  /* 同心圆角约束：R内 = R外 - Padding（弹层 20px - 内边距 12px = 8px） */
+  --radius-popover: 20px;
+  --radius-popover-pad: 12px;
+  --radius-popover-inner: 8px;
+  --accent-active: #10b981; /* 按对确认光效：翠绿（双主题一致） */
+  --accent-error: #dc2626;
+  /* 判定「变态」档选中态：比错误红再沉一点，白字对比足够，不抢主操作主题色 */
+  --judge-brutal-fill: #c53a3a;
+  --judge-brutal-on-fill: #ffffff;
+  /* 主色按钮辉光：统一档位（45%），引用处随主题解析 accent-primary */
+  --accent-glow: 0 4px 14px color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  /* 惩罚态统一节奏：入场/尺寸走轻微回弹，颜色/透明度走柔和缓动 */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  /* 暗部抖动贴图：120px 灰度 fractalNoise，用于打散大面积渐变的 8bit 色阶断层。
+     平铺尺寸小于观察距离下的断层尺度，重复感不可见；只用 opacity 控制强度 */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)' opacity='0.42'/%3E%3C/svg%3E");
+  /* 晕染层自带透明度，用同一张图会让噪声被放大，另配一张低强度的 */
+  --grain-soft: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)' opacity='0.18'/%3E%3C/svg%3E");
+}
+
+/* Yamaha DX7 合成器主题：标志性面板青色（Cyan / Teal）
+   日间为通透日光青，夜间为荧光青，冷青主调 + 暖琥珀点缀的冷暖对比 */
+html[data-theme='light'] {
+  color-scheme: light;
+  /* 多节点环境网格渐变：四组大尺度 radial 节点替代离散圆形色块，
+     颜色在画布上连续交织，玻璃层折射时不再出现单一色团的边界感 */
+  --bg-canvas:
+    radial-gradient(52vw 52vw at 6% 2%, rgba(0, 168, 175, 0.20), transparent 68%),
+    radial-gradient(46vw 46vw at 94% 98%, rgba(235, 130, 60, 0.13), transparent 68%),
+    radial-gradient(36vw 36vw at 64% 32%, rgba(0, 168, 175, 0.10), transparent 70%),
+    radial-gradient(30vw 30vw at 22% 10%, rgba(235, 130, 60, 0.07), transparent 72%),
+    linear-gradient(160deg, #e8eaed 0%, #dcDFe4 55%, #d3d8de 100%);
+  /* 状态晕染的 body 派生色：冷青来自环境主节点，暖橙来自环境暖节点 */
+  --bg-teal: rgb(0 168 175);
+  --bg-warm: rgb(235 130 60);
+  --aura-success: color-mix(in srgb, var(--bg-teal) 70%, var(--accent-active));
+  --aura-penalty: color-mix(in srgb, var(--bg-warm) 76%, #f2b95e);
+  --glass-surface: rgba(252, 253, 255, 0.66);
+  --glass-border: rgba(15, 23, 42, 0.08); /* 极细半透明冷灰线，勾勒玻璃外沿 */
+  --glass-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  --glass-spec: inset 0 1px 0 rgba(255, 255, 255, 0.9); /* 内部顶部高光反射线 */
+  --glass-inner-ring: inset 0 0 0 1px rgba(255, 255, 255, 0); /* 浅色下关闭白圈，避免发灰 */
+  /* 光学边缘高光：135° 方向左上与右下亮白，两侧融入环境，替代均质 1px 描边 */
+  --glass-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(255, 255, 255, 0.42) 18%,
+    rgba(255, 255, 255, 0.06) 42%,
+    rgba(255, 255, 255, 0.04) 58%,
+    rgba(255, 255, 255, 0.28) 82%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
+  --glass-fill: rgba(255, 255, 255, 0.52);
+  --text-primary: #17191d;
+  --text-secondary: #5a6472;
+  --key-white-bg: #fdfdfe;
+  --key-white-border: #c3c9d2;
+  --key-black-bg: #212630;
+  --chip-bg: rgba(20, 26, 36, 0.07);
+  --accent-primary: #008f95; /* DX7 主青色 */
+  --accent-fill: #008f95; /* 实心主题色面（按钮底）：浅色主题用深青配白字 */
+  --accent-on-fill: #ffffff;
+  --accent-hover: #00767b; /* 悬停态深青 */
+  --accent-tint: rgba(0, 143, 149, 0.12); /* 浅色徽章底 */
+  --accent-deep: #00686d; /* 徽章文字/边框深青 */
+  --accent-grad: linear-gradient(135deg, #008f95, #00767b);
+  --accent-lh: #2b5b84; /* 左手：深海石板蓝 */
+  --accent-rh: #009ba0; /* 右手：DX7 青碧 */
+  --next-preview: #9aabb9; /* 下一和弦虚线预告：灰蓝，弱于当前目标实线色 */
+  --metro-accent: #008f95;
+  /* 控件填充：位于玻璃层内部、无法使用真实 backdrop-filter 的小控件，
+     保持高不透明度以确保文字对比度，仅保留轻微通透感 */
+  --menu-surface: rgba(247, 249, 251, 0.92);
+  /* 控制舱：实色底 + 强化边缘高光/投影，拉开与画布的对比，不建立 backdrop root */
+  --pod-solid: #fbfcff;
+  --pod-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 0.7) 16%,
+    rgba(255, 255, 255, 0.14) 42%,
+    rgba(15, 23, 42, 0.1) 62%,
+    rgba(15, 23, 42, 0.18) 82%,
+    rgba(255, 255, 255, 0.95) 100%
+  );
+  --pod-shadow:
+    0 20px 48px rgba(15, 23, 42, 0.18),
+    0 3px 10px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --menu-border: rgba(15, 23, 42, 0.13);
+  --menu-shadow: 0 18px 44px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas:
+    radial-gradient(52vw 52vw at 6% 2%, rgba(0, 168, 175, 0.18), transparent 68%),
+    radial-gradient(46vw 46vw at 94% 98%, rgba(235, 130, 60, 0.11), transparent 68%),
+    radial-gradient(36vw 36vw at 64% 32%, rgba(0, 168, 175, 0.09), transparent 70%),
+    radial-gradient(30vw 30vw at 22% 10%, rgba(235, 130, 60, 0.06), transparent 72%),
+    linear-gradient(160deg, #17191d 0%, #121418 55%, #0d0f12 100%);
+  /* 暗色下晕染沿用同一组环境色，靠 opacity 而非换色，保证双主题语义一致 */
+  --bg-teal: rgb(0 168 175);
+  --bg-warm: rgb(235 130 60);
+  --aura-success: color-mix(in srgb, var(--bg-teal) 70%, var(--accent-active));
+  --aura-penalty: color-mix(in srgb, var(--bg-warm) 74%, #f2b95e);
+  --glass-surface: rgba(38, 43, 52, 0.55);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 14px 44px rgba(0, 0, 0, 0.55);
+  --glass-spec: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --glass-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(255, 255, 255, 0.14) 18%,
+    rgba(255, 255, 255, 0.03) 42%,
+    rgba(255, 255, 255, 0.02) 58%,
+    rgba(255, 255, 255, 0.12) 82%,
+    rgba(255, 255, 255, 0.30) 100%
+  );
+  --glass-fill: rgba(28, 32, 40, 0.58);
+  --text-primary: #f2f4f7;
+  --text-secondary: #8b95a3;
+  --key-white-bg: #f1f3f6;
+  --key-white-border: #94a3b8;
+  --key-black-bg: #0f1115;
+  --glass-inner-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  --chip-bg: rgba(255, 255, 255, 0.07);
+  --accent-primary: #14c8ce; /* 暗夜荧光青（DX7 面板暗光质感） */
+  --accent-fill: #14c8ce; /* 实心主题色面：荧光青太亮，压深一档配深色字更清楚 */
+  --accent-on-fill: #04252a;
+  --accent-hover: #2ce0e6; /* 悬停态亮荧光青 */
+  --accent-tint: rgba(20, 200, 206, 0.14);
+  --accent-deep: #18d2d8;
+  --accent-grad: linear-gradient(135deg, #14c8ce, #0e9aa0);
+  --accent-lh: #4a89dc; /* 左手：暗夜石板蓝 */
+  --accent-rh: #18d2d8; /* 右手：暗夜青碧 */
+  --next-preview: #6d8296; /* 下一和弦虚线预告：灰蓝，弱于当前目标实线色 */
+  --metro-accent: #14c8ce;
+  --accent-error: #f87171;
+  --judge-brutal-fill: #e06262;
+  --judge-brutal-on-fill: #2a0b0b;
+  --menu-surface: rgba(27, 31, 38, 0.94);
+  /* 控制舱：实色底 + 强化边缘高光/投影，拉开与画布的对比，不建立 backdrop root */
+  --pod-solid: #242a33;
+  --pod-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.46) 0%,
+    rgba(255, 255, 255, 0.2) 18%,
+    rgba(255, 255, 255, 0.05) 42%,
+    rgba(0, 0, 0, 0.42) 60%,
+    rgba(0, 0, 0, 0.55) 82%,
+    rgba(255, 255, 255, 0.4) 100%
+  );
+  --pod-shadow:
+    0 20px 52px rgba(0, 0, 0, 0.62),
+    0 3px 12px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --menu-border: rgba(255, 255, 255, 0.14);
+  --menu-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  /* 用 100% 而不是 100vw / 100vh：vw / vh 按「含滚动条的视口」计算。
+     WebView2（Tauri）用的是经典滚动条，纵向滚动条会占掉约 17px 宽度，
+     一旦 100vw 把横向滚动条顶出来，横向滚动条又吃掉高度、把 100vh 顶出纵向滚动条，
+     两条滚动条就会互相喂养、常驻不消失。百分比按「不含滚动条的包含块」计算，不进这个循环。 */
+  width: 100%;
+  height: 100%;
+  /* 最低 768px：与主卡片宽度三段式的断点对齐。
+     768px 以下主卡片固定 768px 不再缩小，由本页横向滚动条承载；
+     配合桌面壳 1024×620 最小窗口，更窄时由最大化提醒引导用户。 */
+  min-width: 768px;
+  user-select: none;
+  -webkit-user-select: none;
+  background: var(--bg-canvas);
+  /* 网格折射源固定在视口，滚动时不随内容漂移 */
+  background-attachment: fixed;
+  color: var(--text-primary);
+  /* 西文/数字统一用比 Helvetica Neue 更浑厚的人文无衬线：
+     macOS 优先 Avenir Next（人文几何、字重厚实）；Windows 用 Segoe UI Variable Text
+     配合 body 的 font-weight: 500 走可变字重 Medium，比常规 400 更实、又不像雅黑西文那样发扁；
+     中文在 macOS 走 PingFang SC，Windows 优先 Noto Sans SC（本机随系统带可变字体，500 即 Medium），
+     避免落进雅黑系；Microsoft YaHei 只作最后兜底。Trebuchet 不再使用。 */
+  font-family: 'Avenir Next', 'Avenir', 'Segoe UI Variable Text', 'Segoe UI', 'Candara',
+    'Myriad Pro', 'PingFang SC', 'Noto Sans SC', 'HarmonyOS Sans SC', 'MiSans',
+    'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  font-weight: 500;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.4s ease;
+}
+
+/* 只保留根元素一层滚动容器：body 不再自己滚，避免两层滚动条互相叠加 */
+html {
+  overflow: auto;
+}
+
+/* 标题栏 + #app 排成一列，二者高度之和恒等于视口，
+   不再用 calc(100vh - 32px) 把标题栏高度写死进布局 */
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 表单控件默认不继承字体，显式统一 */
+button,
+input,
+select {
+  font-family: inherit;
+  font-weight: inherit;
+}
+
+/* ---------- 第一层：环境折射基底由 --bg-canvas 网格渐变直接绘制 ----------
+   不再使用定位色块节点：折射源与画布合为一体，避免圆形光斑的硬边界 */
+
+/* ---------- 暗部抖动层 ----------
+   大尺度径向渐变铺在近黑底色上时，8bit 色深会在过渡带压出成圈的色阶断层。
+   叠一层 120px 的灰度噪声（极低不透明度）把相邻色阶打散，视觉上就是干净的弥散。
+   噪声只画在环境基底与晕染层，不进 #app，文字和控件不受影响。 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  /* 必须盖在状态晕染层（body::after，z-index 0）之上，否则大半径径向渐变的色阶断层
+     会直接露在画面里——之前噪点在下、晕染在上，等于没抖动。
+     #app 同为 z-index 1 且在文档流中更靠后，仍盖在噪点之上，文字与控件不受影响。 */
+  z-index: 1;
+  pointer-events: none;
+  background-image: var(--grain);
+  background-size: 120px 120px;
+  /* 强度按「逐像素改变约 2~3 级亮度」标定：再低挡不住 1 级一档的色阶边界，
+     再高就成了肉眼可见的噪点。浅色主题另行压到 0.08。 */
+  opacity: 0.16;
+  will-change: opacity;
+}
+
+/* 浅色底上噪声更容易被看成脏点，强度再压一半，只留打散色阶的作用 */
+html[data-theme='light'] body::before { opacity: 0.08; }
+
+/* 状态反馈：不再给卡片画边框光晕，改由 body 背景色在画面中心晕开。
+   独立固定层位于环境基底与 #app 之间，只动 transform / opacity，不产生 backdrop root。 */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  background-image:
+    radial-gradient(
+      62vmax 62vmax at 50% 50%,
+      color-mix(in srgb, var(--aura-color, transparent) 40%, transparent) 0%,
+      color-mix(in srgb, var(--aura-color, transparent) 16%, transparent) 38%,
+      transparent 72%
+    ),
+    var(--grain-soft);
+  background-size: 100% 100%, 120px 120px;
+  background-repeat: no-repeat, repeat;
+  transform: scale(0.92);
+  transition:
+    opacity 0.42s var(--ease-soft),
+    transform 0.42s var(--ease-spring);
+}
+
+body.state-success::after {
+  --aura-color: var(--aura-success);
+  opacity: calc(0.36 + var(--aura-strength, 0.5) * 0.24);
+  transform: scale(1);
+  animation: stateAuraBreath 2.2s var(--ease-soft) infinite;
+}
+
+body.state-penalty::after {
+  --aura-color: var(--aura-penalty);
+  opacity: 0.5;
+  transform: scale(1.01);
+  animation: stateAuraWarmBreath 2.2s var(--ease-soft) infinite;
+}
+
+/* 未到惩罚阈值的错音：暖色只闪一下，不驻留 */
+body.state-penalty-flash::after {
+  --aura-color: var(--aura-penalty);
+  opacity: 0.4;
+  transform: scale(1);
+  animation: none;
+}
+
+/* 每次按下 / 松开重触发一次扩散；脉冲结束后接回常态呼吸 */
+body.aura-pulse.state-success::after {
+  animation:
+    stateAuraPulse 0.42s cubic-bezier(0.34, 1.56, 0.64, 1),
+    stateAuraBreath 2.2s var(--ease-soft) 0.42s infinite;
+}
+
+body.aura-pulse.state-penalty::after {
+  animation:
+    stateAuraWarmPulse 0.52s var(--ease-spring),
+    stateAuraWarmBreath 2.2s var(--ease-soft) 0.52s infinite;
+}
+
+/* 错音闪光优先级最高：即便成功态尚未撤下，也按暖色节奏推一圈 */
+body.aura-pulse.state-penalty-flash::after {
+  animation: stateAuraWarmPulse 0.52s var(--ease-spring);
+}
+
+@keyframes stateAuraBreath {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: calc(0.34 + var(--aura-strength, 0.5) * 0.2);
+  }
+  50% {
+    transform: scale(1.035);
+    opacity: calc(0.46 + var(--aura-strength, 0.5) * 0.28);
+  }
+}
+
+@keyframes stateAuraPulse {
+  from {
+    transform: scale(0.9);
+    opacity: calc(0.62 + var(--aura-strength, 0.5) * 0.2);
+  }
+  to {
+    transform: scale(1.06);
+    opacity: calc(0.34 + var(--aura-strength, 0.5) * 0.2);
+  }
+}
+
+@keyframes stateAuraWarmBreath {
+  0%,
+  100% {
+    transform: scale(1.01);
+    opacity: 0.44;
+  }
+  50% {
+    transform: scale(1.055);
+    opacity: 0.6;
+  }
+}
+
+@keyframes stateAuraWarmPulse {
+  from {
+    transform: scale(0.94);
+    opacity: 0.78;
+  }
+  to {
+    transform: scale(1.09);
+    opacity: 0.46;
+  }
+}
+
+/* ---------- 桌面壳自定义窗口标题栏 ---------- */
+
+#window-titlebar {
+  display: none;
+  height: 32px;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+html.desktop-shell #window-titlebar {
+  display: flex;
+}
+
+.window-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  opacity: 0.72;
+}
+
+.window-controls {
+  display: flex;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.win-control {
+  width: 42px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.win-control:hover {
+  background: var(--chip-bg);
+  color: var(--text-primary);
+}
+
+#win-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.win-restore-icon {
+  display: none;
+}
+
+#win-max.is-maximized .win-max-icon {
+  display: none;
+}
+
+#win-max.is-maximized .win-restore-icon {
+  display: block;
+}
+
+/* ---------- 整体三段式布局 ---------- */
+
+#app {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  /* 由 body 的 flex 列分配剩余高度：标题栏实际多高（含 DPI 取整）都不影响总量 */
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Liquid Glass 控件：高斯折射 + 45° 光学边缘高光（specular rim）+ 弥散投影。
+   双层背景让 padding-box 承载半透明填充、border-box 承载镜面亮边，
+   不再用均质 1px 实线描边——亮部随角度自然消隐。 */
+.glass {
+  background:
+    linear-gradient(var(--glass-surface), var(--glass-surface)) padding-box,
+    var(--glass-rim) border-box;
+  border: 1px solid transparent;
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  backdrop-filter: blur(36px) saturate(180%);
+  box-shadow: var(--glass-shadow), var(--glass-spec), var(--glass-inner-ring);
+  border-radius: var(--radius-lg);
+  /* 主题切换时玻璃表面平滑过渡 */
+  transition: background 0.4s ease, border-color 0.4s ease, box-shadow 0.4s ease;
+}
+
+/* ---------- 顶部控制舱：默认收起，悬停顶部下拉展开 ---------- */
+
+#pod-shell {
+  position: relative;
+  z-index: 20; /* 高于主卡片，确保设置弹层不被中部浮岛遮挡 */
+  flex: 0 0 auto;
+  /* 固定显示时由 JS 写入控制舱实测高度；主卡随此高度平滑下移 / 上移 */
+  transition: height 0.52s var(--ease-spring);
+}
+
+/* 固定态：提示条退场，控制舱常驻展开 */
+#pod-shell.pinned #pod-peek {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#pod-shell.pinned #control-pod {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 极简悬停提示：无底色无边框，仅小字 + 短把手 */
+#pod-peek {
+  height: 18px;
+  margin: 3px 14px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10px;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.5;
+  transition: opacity 0.4s ease, color 0.3s ease;
+}
+
+#pod-peek:hover {
+  opacity: 0.9;
+  color: var(--accent-primary);
+}
+
+.pod-peek-grip {
+  width: 20px;
+  height: 2px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+/* 展开时提示淡出，让位给下拉的控制舱 */
+#pod-shell:hover #pod-peek,
+#pod-shell:focus-within #pod-peek,
+#pod-shell.js-pod-hover #pod-peek {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#control-pod {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 6px 14px 6px;
+  padding: 10px 16px;
+  border-radius: 20px;
+  /* 统一实色底：收起态整体透明不可见，展开后完全遮住下方浮岛内容；
+     不做半透明→实色的切换，避免展开瞬间颜色跳变 */
+  background:
+    linear-gradient(var(--pod-solid), var(--pod-solid)) padding-box,
+    var(--pod-rim) border-box;
+  box-shadow: var(--pod-shadow);
+  border-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  display: grid;
+  /* 第一列固定留给计时控件占位槽，第二列放操作行；计时器 DOM 在 shell 内独立渲染 */
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  gap: 8px 18px;
+  align-items: center;
+  /* 小幅上移 + 淡入：不做纵向压缩，避免内容变形；
+     关键：不能用 filter / will-change:filter 做动效——它们会建立 backdrop root，
+     使子菜单的 backdrop-filter 采不到画布，只剩半透明底色而「空心化」 */
+  transform: translateY(-14px);
+  opacity: 0;
+  pointer-events: none;
+  /* 位移走带回弹的弹簧曲线：展开时先延展过头再收回，收起时反向收缩回位 */
+  transition:
+    transform 0.68s var(--ease-spring),
+    opacity 0.42s var(--ease-soft),
+    background 0.38s ease,
+    border-color 0.38s ease,
+    box-shadow 0.38s ease;
+}
+
+/* js-pod-hover：桌面壳无边框窗口下 CSS :hover 的后代样式重算会失效，
+   由 app.ts 的 mouseenter / mouseleave 切此 class 兜底展开；浏览器端与 :hover 叠加，无副作用 */
+#pod-shell:hover #control-pod,
+#pod-shell:focus-within #control-pod,
+#pod-shell.js-pod-hover #control-pod,
+#pod-shell.touch-open #control-pod,
+#pod-shell.select-open #control-pod {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* :open 伪类仅新版 Chromium 支持（Chrome 126 / 旧内核不支持，CSS.supports 为 false）。
+   若与上面写在同一逗号选择器列表，旧内核会按 CSS 规范丢弃整条规则，连带 :hover / js-pod-hover
+   全部失效——这正是桌面壳下 hover 不展开的根因。拆为独立规则：支持 :open 的浏览器渐进
+   增强，旧内核只忽略本条，不影响上面的展开逻辑 */
+#pod-shell:has(#control-pod select:open) #control-pod {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 下拉打开期间保持提示条退场，避免收起动画抢焦点 */
+#pod-shell.select-open #pod-peek {
+  opacity: 0;
+  pointer-events: none;
+}
+/* :open 拆为独立规则，理由同上 */
+#pod-shell:has(#control-pod select:open) #pod-peek {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 触控下拉展开时提示条也退场 */
+#pod-shell.touch-open #pod-peek {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pod-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#control-pod .timer-slot {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: 88px;
+  min-height: 64px;
+}
+
+/* 计时器被拖到右侧/下方后不再占用左列，避免控制舱永远空着 88px */
+#pod-shell.timer-detached #control-pod .timer-slot {
+  width: 0;
+  min-width: 0;
+}
+
+#control-pod .primary-row {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+#control-pod .options-row {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+}
+
+.pod-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.right-group {
+  margin-left: auto;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+/* 窄屏兜底：控制舱右侧按钮可能被裁，配置入口固定到右上角常驻可见 */
+#kb-settings-fixed {
+  display: none;
+  position: fixed;
+  top: 40px;
+  right: 14px;
+  z-index: 130;
+  box-shadow: var(--pod-shadow);
+}
+
+html.desktop-shell #kb-settings-fixed {
+  top: 40px; /* 让开 32px 自定义标题栏 */
+}
+
+@media (max-width: 1100px) {
+  #kb-settings-fixed {
+    display: inline-flex;
+  }
+
+  /* 窄屏已有固定配置入口：控制舱内让出配置与 BPM 滑杆，保住 transport 一行 */
+  #kb-settings-btn,
+  #bpm-slider {
+    display: none;
+  }
+
+  /* 窄屏把音频状态也收成状态点，完整说明保留在 tooltip 中 */
+  #audio-status .pill-text {
+    display: none;
+  }
+}
+
+/* 桌面壳：内容横向溢出时原生滚动条可能被隐藏，配置入口常驻右上角 */
+html.desktop-shell #kb-settings-fixed.is-overflow {
+  display: inline-flex;
+}
+
+/* 固定配置入口触发时：面板脱离收起控制舱的 opacity/pointer-events 继承，
+   直接固定在按钮下方，避免"按钮可见、菜单看不见/点不到"。 */
+html.config-fixed-open #control-pod {
+  opacity: 1;
+  pointer-events: none;
+  background: linear-gradient(transparent, transparent) padding-box, transparent border-box;
+  box-shadow: none;
+  /* transform 会成为 position:fixed 子元素的包含块，必须移除，否则面板相对控制舱跑出视口 */
+  transform: none;
+  transition: none;
+}
+
+html.config-fixed-open #control-pod > .pod-row {
+  visibility: hidden;
+}
+
+html.config-fixed-open #kb-settings-panel {
+  position: fixed;
+  top: 76px;
+  right: 14px;
+  z-index: 140;
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  filter: none;
+  max-height: calc((100vh - 100px) / var(--ui-scale, 1));
+}
+
+/* 节拍器 transport rail：播放 / 节拍类型 / BPM 固定成组，不再跨行 */
+.transport-rail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.transport-rail .metro-style {
+  /* 固定宽度：长选项不把 BPM 推来推去 */
+  flex: 0 0 140px;
+  width: 140px;
+}
+
+.transport-rail .bpm-box {
+  flex: 0 1 auto;
+}
+
+#mode-group {
+  flex: 0 0 auto;
+}
+
+/* 英文标签字数不一，统一最小宽度避免胶囊忽宽忽窄 */
+html[lang='en'] #mode-group .capsule {
+  min-width: 96px;
+  text-align: center;
+}
+
+/* 全局移调与节拍器分离，固定在选项行右侧 */
+/* 更多菜单：收纳报告 / 定制和弦进行 / 连胜等低频入口 */
+.more-picker {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.more-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 224px;
+  padding: 8px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transform-origin: top right;
+}
+
+.more-menu .more-item {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.more-menu .more-streak {
+  align-self: flex-start;
+  margin: 2px 4px 4px;
+}
+
+.more-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 4px 4px;
+}
+
+.more-head-row .more-streak {
+  align-self: center;
+  margin: 0;
+}
+
+.more-head-row .more-report {
+  flex: none;
+  width: auto;
+}
+
+.more-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+
+.more-control-row .shift-box {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.more-menu .more-output {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.more-menu .more-output:hover {
+  background: color-mix(in srgb, var(--accent-primary) 9%, transparent);
+}
+
+.more-item-label {
+  /* 按内容收缩但保留中文的最小对齐宽度；英文更长时自动让位，避免压住状态点 */
+  flex: none;
+  min-width: 48px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-align: left;
+}
+
+.more-output .pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-separator {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--glass-border);
+}
+
+/* 版本行：贴菜单底部，弱化到次要文字层级；日期戳紧跟版本号右侧 */
+.more-version-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 4px 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.more-version-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-menu.hidden {
+  display: none;
+}
+
+/* 窄屏时状态胶囊只保留状态点，给 transport 与模式标签让位 */
+@media (max-width: 1200px) {
+  .compact-status .pill-text {
+    display: none;
+  }
+
+  .compact-status {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  #mode-group .capsule {
+    padding: 6px 10px;
+  }
+
+  #bpm-slider {
+    width: 56px;
+  }
+
+  .transport-rail .metro-style {
+    flex-basis: 132px;
+    width: 132px;
+  }
+}
+
+/* 计时器 */
+.timer-group {
+  gap: 8px;
+  /* 允许整组收缩（phase-block 内部先行收缩），避免主行折行 */
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+#timer-display {
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  min-width: 64px;
+}
+
+/* 计时数字的状态图标常驻显示（半透明），悬停 / 聚焦时完全显现 */
+.timer-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+.timer-trigger:hover,
+.timer-trigger:focus-visible {
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+}
+
+.timer-hover-icon {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.55;
+  color: var(--accent-primary);
+  transition: opacity 0.18s ease;
+}
+
+.timer-trigger:hover .timer-hover-icon,
+.timer-trigger:focus-visible .timer-hover-icon {
+  opacity: 1;
+}
+
+.timer-hover-icon .timer-icon-pause,
+.timer-hover-icon .timer-icon-resume {
+  display: none;
+}
+
+.timer-trigger.on .timer-hover-icon .timer-icon-start,
+.timer-trigger.resuming .timer-hover-icon .timer-icon-start {
+  display: none;
+}
+
+.timer-trigger.on .timer-hover-icon .timer-icon-pause {
+  display: block;
+}
+
+.timer-trigger.resuming .timer-hover-icon .timer-icon-resume {
+  display: block;
+}
+
+/* 跨两行的主题色大数字倒计时：左列独立成组，隐藏阶段条（DOM 保留供逻辑更新） */
+.timer-group.feature {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.timer-group.feature .phase-block {
+  display: none;
+}
+
+.timer-group.feature .timer-trigger {
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 25%, transparent);
+}
+
+.timer-group.feature .timer-trigger:hover,
+.timer-group.feature .timer-trigger:focus-visible {
+  background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+}
+
+.timer-group.feature #timer-display {
+  display: inline-block;
+  min-width: auto;
+  font-size: 40px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 1px;
+  background: var(--accent-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+.timer-group.feature .timer-hover-icon {
+  height: 16px;
+}
+
+.timer-group.feature .timer-hover-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 计时控件：固定定位，可拖动到屏幕四边任意位置；坐标由 JS 写入。
+   层级高于控制舱，收起态极简小字、悬停态恢复大数字。 */
+#pod-shell > .timer-group.feature {
+  --timer-x: 16px;
+  --timer-y: 6px;
+  position: fixed;
+  top: var(--timer-y);
+  left: var(--timer-x);
+  /* 固定控件区域：收起/展开只改变内部按钮尺寸，数字始终在该区域中央 */
+  width: 136px;
+  height: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+  grid-column: auto;
+  grid-row: auto;
+  /* 容器透明区不拦截控制舱按钮，仅内部 trigger 接收指针 */
+  pointer-events: none;
+  transition: top 0.18s var(--ease-soft), left 0.18s var(--ease-soft);
+}
+
+#pod-shell > .timer-group.feature .timer-trigger {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+#pod-shell > .timer-group.feature.dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+/* 展开态：低视觉噪音的「可拖动」提示——右下角半透明六点把手 */
+#pod-shell.timer-hover > .timer-group.feature::after,
+#pod-shell.touch-timer-open > .timer-group.feature::after {
+  content: '⠿';
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-secondary);
+  opacity: 0.35;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+#pod-shell.timer-hover > .timer-group.feature:hover::after,
+#pod-shell.pinned > .timer-group.feature:hover::after {
+  opacity: 0.7;
+}
+
+/* 计时器展开条件：仅自身悬停/聚焦或左上角下拉手势。
+   控制舱固定态（pinned）不再强制展开——常驻时同样只显示极简小字，hover 才恢复大数字。
+   鼠标在控制舱右侧时不触发，避免计时器跟着控制舱一起弹出。 */
+
+/* 默认（自身未展开）：中号数字、半透明、无底色无边框；与展开态之间做圆润形变 */
+#pod-shell > .timer-group.feature .timer-trigger {
+  flex-direction: row;
+  gap: 0;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  transition:
+    height 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    padding 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    gap 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.26s ease,
+    background 0.26s ease,
+    box-shadow 0.26s ease;
+}
+
+#pod-shell > .timer-group.feature #timer-display {
+  font-size: 25px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  /* 渐变底始终存在，靠 text-fill-color 从不透明渐变到 transparent 实现颜色过渡 */
+  background: var(--accent-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: var(--accent-primary);
+  color: var(--accent-primary);
+  opacity: 0.85;
+  transition:
+    font-size 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    line-height 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    letter-spacing 0.26s ease,
+    -webkit-text-fill-color 0.26s ease,
+    opacity 0.26s ease;
+}
+
+/* 收起态隐藏图标占位，数字在控件区域真正居中；hover 时图标恢复占位 */
+#pod-shell > .timer-group.feature .timer-hover-icon {
+  display: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+#pod-shell.timer-hover > .timer-group.feature .timer-hover-icon,
+#pod-shell.touch-timer-open > .timer-group.feature .timer-hover-icon {
+  display: inline-flex;
+}
+
+#pod-shell.timer-hover > .timer-group.feature .timer-hover-icon {
+  opacity: 0.7;
+}
+
+/* 展开态只改变尺寸与外观，位置始终固定在用户拖动处（由 --timer-x/y 决定） */
+#pod-shell.timer-hover > .timer-group.feature .timer-trigger,
+#pod-shell > .timer-group.feature:focus-within .timer-trigger,
+#pod-shell.touch-timer-open > .timer-group.feature .timer-trigger {
+  flex-direction: column;
+  /* 固定高度而非 auto：height 可插值，收放时的形变才是连续的 */
+  height: 80px;
+  gap: 4px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  /* 与猜和弦提示条统一轻玻璃质感：0.45 半透明底 + 模糊，无边框无阴影 */
+  background: color-mix(in srgb, var(--pod-solid) 45%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 0;
+  box-shadow: none;
+}
+
+/* 展开态大数字：需覆盖上方收起态的 25px 规则 */
+#pod-shell.timer-hover > .timer-group.feature #timer-display,
+#pod-shell > .timer-group.feature:focus-within #timer-display,
+#pod-shell.touch-timer-open > .timer-group.feature #timer-display {
+  font-size: 40px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 1px;
+  background: var(--accent-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  opacity: 1;
+}
+
+.phase-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  /* 只收缩不扩张：基准 150px，窄视口优先压缩阶段条而不是把右侧状态组挤到第二行 */
+  flex: 0 1 150px;
+  min-width: 120px;
+  max-width: 320px;
+}
+
+#phase-labels {
+  min-width: 0;
+  overflow: hidden;
+}
+
+#phase-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--chip-bg);
+  overflow: visible;
+}
+
+#phase-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent-lh), var(--accent-rh));
+  transition: width 1s linear;
+}
+
+.phase-marker {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 10px;
+  background: var(--text-secondary);
+  opacity: 0.5;
+  border-radius: 1px;
+}
+
+#phase-labels:not(.hidden) {
+  display: flex;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.phase-label {
+  flex: 1;
+  opacity: 0.45;
+  transition: opacity 0.6s ease;
+  white-space: nowrap;
+}
+
+.phase-label.on {
+  opacity: 1;
+  font-weight: 600;
+  text-shadow: 0 0 12px var(--accent-primary);
+}
+
+/* 模式胶囊 */
+#mode-group {
+  background: var(--chip-bg);
+  border-radius: 999px;
+  padding: 3px;
+}
+
+.capsule {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 6px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.capsule.active {
+  background: var(--accent-grad);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: var(--accent-glow);
+}
+
+/* hover 保持渐变不切换（渐变→纯色无法插值，transition 期间底色透明会闪白），
+   用亮度滤镜平滑加深，与 .btn.primary:hover 同一策略 */
+.capsule.active:hover {
+  background: var(--accent-grad);
+  filter: brightness(1.08) saturate(1.05);
+}
+
+/* 桌面壳：禁止按钮/标签被选中复制文字（含 Chromium 前缀） */
+html.desktop-shell button,
+html.desktop-shell label,
+html.desktop-shell .btn,
+html.desktop-shell .seg {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 通用按钮 / 控件：胶囊化 + 液态玻璃质感 + 流畅动效。
+   按钮位于玻璃层内部无法使用真实模糊，故以镜面边缘渐变替代均质实线描边。 */
+.btn {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--menu-surface), var(--menu-surface)) padding-box,
+    var(--glass-rim) border-box;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--glass-spec);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.22s ease,
+    background 0.22s ease, filter 0.22s ease;
+}
+
+.btn:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+  box-shadow: var(--glass-spec), 0 6px 16px rgba(10, 15, 25, 0.14);
+}
+
+.btn:active {
+  transform: scale(0.96);
+}
+
+.btn.primary {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: var(--accent-glow);
+}
+
+/* hover 不切换背景（渐变→纯色无法插值，transition 期间底色透明会闪白），
+   保持渐变 + 亮度滤镜平滑变深/变亮 + 阴影增强表达反馈 */
+.btn.primary:hover {
+  background: var(--accent-grad);
+  filter: brightness(1.08) saturate(1.05);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--accent-primary) 55%, transparent);
+}
+
+.btn.ghost {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* 一体化分段按钮组：一个大胶囊包裹（键盘设置 | 定制和弦进行 | 主题），
+   内部按钮无水平间距与独立圆角，细分隔线区分，文字永不换行压缩 */
+.seg-group {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
+  box-shadow: var(--glass-spec);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.seg-group .btn.seg {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 5px 14px;
+}
+
+.seg-group > * + * {
+  border-left: 1px solid var(--glass-border);
+}
+
+.seg-group .btn.seg:hover {
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+.seg-group .btn.seg:active {
+  transform: none;
+}
+
+.btn.small {
+  padding: 5px 12px;
+  font-size: 12px;
+}
+
+.btn.tiny {
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+/* 图标按钮：主题 / 重置等低频通用操作改用线性图标，顶栏文字留给模式与核心参数 */
+.btn.icon {
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.btn.icon svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+
+/* 分段组内的图标按钮需更高特异性才能覆盖 .seg-group .btn.seg 的胶囊内边距 */
+.seg-group .btn.seg.icon {
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+}
+
+/* 主题切换是纯图标动作：不套胶囊边框，减少顶栏视觉噪音 */
+#theme-toggle {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+#theme-toggle:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+/* 主题图标随主题切换：暗色显示月亮，亮色显示太阳 */
+html[data-theme='dark'] .icon-sun,
+html[data-theme='light'] .icon-moon {
+  display: none;
+}
+
+/* 节拍播放按钮：顶栏第一主操作键，停止显示 ▶，播放中显示 ■ */
+#metro-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 40px;
+  padding: 9px 16px;
+  font-size: 15px;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent-primary) 50%, transparent);
+}
+
+#metro-play:hover {
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--accent-primary) 60%, transparent);
+}
+
+#metro-play.on {
+  background: var(--accent-grad);
+  transform: translateY(-1px) scale(1.05);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent-primary) 70%, transparent);
+}
+
+#metro-play .pause-icon {
+  display: none;
+}
+#metro-play.on .play-icon {
+  display: none;
+}
+#metro-play.on .pause-icon {
+  display: block;
+}
+
+.btn.toggle.on {
+  background: var(--accent-grad);
+  color: #fff;
+  border-color: transparent;
+  font-weight: 600;
+  /* 覆盖 .btn 基类的 inset 白色高光线，保持纯色平滑外观 */
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  /* 液态点亮：胶囊轻微鼓包 + 辉光涨开（scale 会改视觉宽度，故仅用 translate 方向的极小量） */
+  transform: translateY(-1px) scale(1.04);
+}
+
+.select {
+  /* 启用现代原生可定制下拉（Chrome 135+ base-select），不支持时自动回退原生外观 */
+  appearance: base-select;
+  /* 与按钮同构：高不透明填充保证文字可读，边缘用镜面渐变勾勒 */
+  background:
+    linear-gradient(var(--menu-surface), var(--menu-surface)) padding-box,
+    var(--glass-rim) border-box;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid transparent;
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+/* base-select 的显示值由内部伪元素承载，同步限制为单行省略 */
+.select::select-value {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.select:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 22%, transparent);
+}
+
+/* 禁用态（如换根音模式下的根音选择器）：弱化 + 禁用指针 */
+.select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* 展开箭头：DX7 青，展开时平滑旋转 180° */
+.select::picker-icon {
+  color: var(--accent-primary);
+  transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.select:open::picker-icon {
+  transform: rotate(180deg);
+}
+
+/* Liquid Glass 弹出面板：替代原生下拉列表 */
+.select::picker(select) {
+  appearance: base-select;
+  margin-top: 6px;
+  border: 1px solid var(--menu-border);
+  border-radius: var(--radius-ctl);
+  padding: 6px;
+  /* 注意：::picker(select) 是类 part 伪元素，Chrome 现阶段仅支持有限 CSS 子集，
+     backdrop-filter 尚未生效（菜单只会半透明而非磨砂）。因此用接近不透明的实底色
+     等效磨砂玻璃观感；backdrop-filter 声明保留，未来 Chromium 支持后自动叠加真实模糊 */
+  background: rgba(26, 30, 37, 0.985);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme='light'] .select::picker(select) {
+  background: rgba(250, 252, 253, 0.985);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+
+/* 选项：8px 圆角 + 平滑过渡，悬停/键盘聚焦 DX7 青高亮 */
+.select option {
+  border-radius: 8px;
+  padding: 7px 12px;
+  color: var(--text-primary);
+  /* 统一质感：覆盖浏览器默认 checked 灰底，所有下拉的选中项均呈浅青胶囊 */
+  background: transparent;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.select option:hover,
+.select option:focus {
+  background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+}
+
+/* 当前选中项：浅青胶囊（与悬停同系但更沉稳），勾选标记居左 */
+.select option:checked {
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  font-weight: 600;
+}
+
+/* 旧版 Chromium 内核不支持 base-select 时使用主题色绘制原生选项面板 */
+@supports not (appearance: base-select) {
+  .select {
+    -webkit-appearance: none;
+    appearance: none;
+    border: 1px solid var(--menu-border);
+    padding-right: 26px;
+    background-color: var(--menu-surface);
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 10px 6px;
+    color: var(--text-primary);
+  }
+
+  /* 桌面壳的暗色原生下拉容易沿用浅色系统面：强制深底浅字，避免灰字贴浅底 */
+  html[data-theme='dark'] .select {
+    background-color: #242a33;
+    color: #f2f4f7;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23f2f4f7' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  }
+
+  html[data-theme='light'] .select {
+    background-color: #fbfdff;
+    color: #162033;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23162033' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  }
+
+  .select option {
+    background-color: var(--menu-surface) !important;
+    color: var(--text-primary) !important;
+  }
+
+  html[data-theme='dark'] .select option {
+    background-color: #242a33 !important;
+    color: #f2f4f7 !important;
+  }
+}
+
+.select option:checked:hover {
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+}
+
+/* 勾选图标：当前主题 DX7 主青色 */
+.select option::checkmark {
+  color: var(--accent-primary);
+}
+
+.select.wide {
+  flex: 1 1 180px;
+  width: auto;
+  min-width: 120px;
+  max-width: 280px;
+}
+
+/* 曲库选择器：紧凑触发器 + 自定义菜单，隐藏原生 select 仅作状态源 */
+.library-picker {
+  position: relative;
+  flex: 0 1 200px;
+  min-width: 140px;
+  max-width: 200px;
+}
+
+.library-select-trigger {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+}
+
+.library-select-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-select-arrow {
+  flex: 0 0 auto;
+  color: var(--accent-primary);
+  font-size: 10px;
+  transition: transform 0.25s var(--liquid-ease);
+}
+
+.library-select-trigger[aria-expanded='true'] .library-select-arrow {
+  transform: rotate(180deg);
+}
+
+.library-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 120;
+  width: 270px;
+  max-width: min(320px, 82vw);
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--menu-border);
+  border-radius: var(--radius-ctl);
+  background: rgba(26, 30, 37, 0.985);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.32);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--accent-primary) 50%, transparent) transparent;
+}
+
+html[data-theme='light'] .library-menu {
+  background: rgba(250, 252, 253, 0.985);
+}
+
+.library-menu:not(.hidden) {
+  animation: libraryMenuIn 0.18s var(--liquid-ease);
+}
+
+.library-menu::-webkit-scrollbar {
+  width: 6px;
+}
+
+.library-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.library-menu::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-primary) 45%, transparent);
+}
+
+.library-menu::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent-primary) 70%, transparent);
+}
+
+.library-group-label {
+  padding: 8px 10px 4px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.library-option {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.library-option:hover,
+.library-option:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+}
+
+.library-option.is-selected {
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.library-option.is-disabled {
+  color: var(--text-secondary);
+  opacity: 0.6;
+  cursor: default;
+  white-space: normal;
+  line-height: 1.5;
+}
+
+@keyframes libraryMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+#progression-options {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#progression-options > .select:not(.wide) {
+  flex: 0 0 auto;
+}
+
+.select.narrow {
+  max-width: 80px;
+}
+
+/* 演示八度步进器：− 当前根音：C3 + */
+.octave-stepper {
+  white-space: nowrap;
+}
+
+.octave-stepper .btn {
+  min-width: 26px;
+  padding: 2px 7px;
+  line-height: 1.1;
+  font-size: 14px;
+}
+
+#preview-octave-label {
+  min-width: 96px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+/* 状态指示：无边框纯文字 + 状态圆点 */
+.pill.status {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 状态切换（就绪/警告/待激活）平滑过渡，避免颜色瞬变 */
+  transition: color 0.3s ease, background 0.3s ease;
+  /* 常驻文案已精简为短标签：不再按长文案的基准宽度收缩，避免出现省略号截断 */
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* 状态文字独立成块级 flex item：text-overflow 对 inline-flex 的匿名文本项无效，
+   内层 span 才是真正可被省略号截断的容器；外层保持 overflow:visible 供光环与 tooltip 溢出显示 */
+.pill-text {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 圆点用真实子元素：::before 被 [data-tip] tooltip 箭头占用，
+   共用会导致光环平时 visibility:hidden、hover 才露出三角箭头 */
+.pill-dot {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  opacity: 0.55;
+}
+
+/* 待激活引导：圆点青色呼吸脉冲 + 文字亮度呼吸，引导新手完成首次点击 */
+.pill.status.pulse {
+  /* 关键：关闭 overflow:hidden（长文本省略号用），否则脉冲光环被胶囊自身盒子裁切；
+     同时提升层叠，防止光环压到相邻元素之下 */
+  overflow: visible;
+  position: relative;
+  z-index: 2;
+  cursor: pointer; /* 提示文字本身可点击重试激活 */
+  animation: pillTextBreath 1.8s ease-in-out infinite;
+}
+
+.pill.status.pulse .pill-dot {
+  background: var(--accent-primary);
+  opacity: 1;
+  animation: pillDotPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes pillDotPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    background: var(--accent-primary);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  }
+  60% {
+    transform: scale(1.3);
+    /* 颜色同步闪烁：向亮白方向提亮，与光环扩散同拍，双重吸引视线 */
+    background: color-mix(in srgb, var(--accent-primary) 55%, white);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent-primary) 0%, transparent);
+  }
+}
+
+@keyframes pillTextBreath {
+  0%,
+  100% {
+    opacity: 0.85;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.pill.status.ok {
+  color: var(--text-secondary);
+}
+
+.pill.status.ok .pill-dot {
+  /* 实心青绿圆点 + 1px 极细半透明外环，无模糊光晕 */
+  background: #008f95;
+  opacity: 1;
+  box-shadow: 0 0 0 1px rgba(0, 143, 149, 0.22);
+}
+
+/* 已就绪 = 成功态且无需操作：状态点与文字整体隐藏，待激活 / 加载中 / 异常时才出现 */
+#audio-status.compact-status {
+  display: none;
+}
+
+.pill.status.warn {
+  color: var(--accent-error);
+}
+
+.pill.status.warn .pill-dot {
+  background: var(--accent-error);
+  opacity: 1;
+  box-shadow: 0 0 6px var(--accent-error);
+}
+
+/* MIDI 设备选择菜单：状态胶囊下方弹出的小面板 */
+.midi-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  /* 固定宽度：设备名长度变化不再引起面板宽度抖动 */
+  width: 280px;
+  max-width: calc(100vw - 40px);
+  padding: var(--radius-popover-pad);
+  border-radius: var(--radius-popover);
+  /* 与配置弹层一致：形变从右上角锚点展开 */
+  transform-origin: top right;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.midi-menu.hidden {
+  display: none;
+}
+
+.midi-menu-title {
+  font-size: 11px;
+  color: var(--text-secondary);
+  letter-spacing: 0.5px;
+  padding: 4px 10px 6px;
+}
+
+.midi-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 8px 10px;
+  /* 同心圆角：菜单 14px − 内边距 8px = 6px */
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.midi-item:hover {
+  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+}
+
+.midi-item.active {
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  font-weight: 600;
+}
+
+.midi-item.off {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.midi-item.dim {
+  color: var(--text-secondary);
+  cursor: default;
+  font-size: 12px;
+}
+
+.midi-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  opacity: 0.4;
+}
+
+.midi-dot.on {
+  background: var(--accent-primary);
+  opacity: 1;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-primary) 60%, transparent);
+}
+
+.midi-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.midi-check {
+  flex: none;
+  color: var(--accent-primary);
+  font-size: 11px;
+}
+
+/* 弹层分层：控制舱不再建立 backdrop root，因此这里可以对网格画布做真实模糊。
+   模态面板的父级 .modal 自带 backdrop-filter，内层无法取样，保留高不透明填充。 */
+.kb-popover,
+.midi-menu {
+  background:
+    linear-gradient(var(--glass-fill), var(--glass-fill)) padding-box,
+    var(--glass-rim) border-box;
+  border: 1px solid transparent;
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: var(--menu-shadow);
+}
+
+/* 分段控件容器：控件不是卡片——玻璃嵌玻璃在此终止，回归扁平 chip 底、无阴影 */
+.seg-group {
+  background: var(--chip-bg);
+  border: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.modal-panel {
+  background:
+    linear-gradient(var(--menu-surface), var(--menu-surface)) padding-box,
+    var(--glass-rim) border-box;
+  border: 1px solid transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--menu-shadow);
+}
+
+/* 弹层内的分段控件：与外层 seg-group 同规范，扁平 chip 底 */
+.kb-popover .seg-group {
+  background: var(--chip-bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 键盘设置弹出面板（玻璃质感，锚定右上角按钮下方） */
+.right-group {
+  position: relative;
+}
+
+/* ---------- 自定义 tooltip（body 级浮层，避开宿主 overflow 裁切） ---------- */
+.app-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 999;
+  width: max-content;
+  max-width: min(260px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  /* 实底：半透明会让下方按钮文字透出来，和气泡叠成视觉噪音 */
+  background: #161b26;
+  color: #f4f7fb;
+  font-size: 11px;
+  line-height: 1.45;
+  letter-spacing: 0.3px;
+  text-align: center;
+  /* 宿主按钮常带 white-space:nowrap；这里必须重置，否则长文案不会折行 */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.app-tooltip.tip-down {
+  transform: translateY(-4px);
+}
+
+.app-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
+  transition-delay: 0.35s; /* 悬停片刻才出现，避免快速滑过时闪烁 */
+}
+
+.app-tooltip::before {
+  content: '';
+  position: absolute;
+  left: var(--tip-arrow-x, 50%);
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+}
+
+.app-tooltip:not(.tip-down)::before {
+  bottom: -6px;
+  border-top-color: #161b26;
+}
+
+.app-tooltip.tip-down::before {
+  top: -6px;
+  border-bottom-color: #161b26;
+}
+
+/* ---------- 实时按键力度条（屏幕右侧，按下时弹出） ---------- */
+#velocity-meter {
+  position: fixed;
+  right: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 240px;
+  border-radius: var(--radius-ctl);
+  background: color-mix(in srgb, var(--key-black-bg) 55%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 70;
+  /* 弹出 / 隐藏动画：从右侧滑入缩放 */
+  transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+#velocity-meter.meter-hidden {
+  opacity: 0;
+  transform: translateY(-50%) translateX(20px) scale(0.85);
+}
+
+#velocity-meter .vm-fill {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 0%;
+  border-radius: var(--radius-ctl);
+  background: var(--accent-primary);
+  transition: height 0.08s ease-out;
+}
+
+/* 浅色主题槽底提亮，避免深槽在浅背景突兀 */
+html[data-theme='light'] #velocity-meter {
+  background: color-mix(in srgb, var(--key-black-bg) 22%, rgba(255, 255, 255, 0.5));
+}
+
+/* 打卡连胜徽章：状态栏胶囊组的首段，周目标达成加金色辉光 */
+.seg-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e8a33d;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: box-shadow 0.3s ease, background 0.3s ease;
+}
+
+.seg-badge.goal-hit {
+  box-shadow: 0 0 14px color-mix(in srgb, #e8a33d 55%, transparent);
+  background: color-mix(in srgb, #e8a33d 16%, transparent);
+}
+
+/* 我的进行：已保存自建进行的逐条导出 / 删除管理区 */
+.saved-library {
+  margin-top: 10px;
+  border-top: 1px solid var(--chip-bg);
+  padding-top: 10px;
+}
+
+.saved-library-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.saved-library-tip {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  opacity: 0.75;
+}
+
+#saved-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+/* 列表条目：分隔线行式排布，不再逐行套圆角底卡 */
+.saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 70%, transparent);
+}
+
+.saved-item:last-child {
+  border-bottom: 0;
+}
+
+.saved-item.empty {
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.saved-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.saved-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-item-desc {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-item-tools {
+  display: flex;
+  gap: 5px;
+  flex: none;
+}
+
+.saved-item.is-editing .saved-item-name {
+  color: var(--accent-deep);
+}
+
+.saved-delete.armed {
+  color: #fff;
+  background: var(--accent-error, #dc2626);
+  border-color: transparent;
+}
+
+/* 和弦进行分享：编辑器底部导入导出区 */
+.editor-share {
+  margin-top: 10px;
+  border-top: 1px solid var(--chip-bg);
+  padding-top: 10px;
+}
+
+.share-row {
+  display: flex;
+  gap: 8px;
+}
+
+.share-import {
+  margin-top: 8px;
+}
+
+.share-textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--glass-border);
+  background: var(--chip-bg);
+  color: var(--text-primary);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 11.5px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+
+.share-result {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--accent-deep);
+}
+
+/* 今日练习报告模态 */
+.report-panel {
+  width: min(520px, 92vw);
+}
+
+/* 报告弹窗：标题固定不滚动，内容区独立滚动。
+   .modal-panel 默认整体 overflow-y:auto，原生滚动条从面板顶贯穿标题（「滚动条穿头」）；
+   改为面板不滚动、仅 .report-body 滚动后，滚动条只出现在内容区，标题与关闭按钮常驻 */
+.modal-panel.report-panel {
+  overflow: hidden;
+}
+
+.report-body {
+  display: flex;
+  flex-direction: column;
+  /* 原由 .modal-panel 的 gap 分隔各 section，包进 body 后由 body 继承同样的节奏 */
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 报告统计：5 个数据改为单行内联读数（分隔线分隔），不做统计卡片 */
+.report-summary {
+  display: flex;
+  align-items: baseline;
+  margin: 14px 0 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--glass-border);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.report-stat {
+  flex: 1;
+  text-align: center;
+  padding: 0 4px;
+}
+
+.report-stat + .report-stat {
+  border-left: 1px solid var(--glass-border);
+}
+
+.report-stat b {
+  display: block;
+  font-size: clamp(16px, 3vh, 22px);
+  color: var(--accent-deep);
+}
+
+.report-stat span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.report-section {
+  margin-top: 14px;
+}
+
+.report-section h3 {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+/* 报告列表：行式排布，分隔线替代逐行卡片底 */
+.report-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.report-row {
+  font-size: 12.5px;
+  padding: 7px 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 70%, transparent);
+}
+
+.report-list .report-row:last-child {
+  border-bottom: 0;
+}
+
+.report-row b {
+  color: var(--accent-deep);
+  margin-right: 6px;
+}
+
+.report-row.dim {
+  color: var(--text-secondary);
+}
+
+.report-unlock {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-ctl);
+  font-size: 13px;
+  font-weight: 600;
+  color: #e8a33d;
+  background: color-mix(in srgb, #e8a33d 12%, transparent);
+  border: 1px solid color-mix(in srgb, #e8a33d 40%, transparent);
+}
+
+.report-unlock.hidden {
+  display: none;
+}
+
+/* 彩蛋弹层：整轮完成 / 首次解开惩罚时弹一次。覆盖层极淡，卡片弹性入场，
+   文字用主题色发光；点击任意处关闭，不设按钮，保持一次性惊喜感。 */
+.flow-egg {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-teal) 8%, rgba(0, 0, 0, 0.42));
+  cursor: pointer;
+}
+
+.flow-egg.hidden {
+  display: none;
+}
+
+.flow-egg-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(440px, 88vw);
+  padding: 30px 28px 24px;
+  border-radius: var(--radius-lg);
+  text-align: center;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.38);
+  animation: flowEggIn 0.6s var(--ease-spring) both;
+}
+
+.flow-egg.leaving .flow-egg-card {
+  animation: flowEggOut 0.34s ease forwards;
+}
+
+.flow-egg-mark {
+  font-size: 30px;
+  color: var(--accent-primary);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--accent-primary) 60%, transparent);
+}
+
+.flow-egg-msg {
+  margin: 0;
+  font-size: clamp(15px, 2.2vh, 19px);
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--text-primary);
+  text-shadow: 0 0 16px color-mix(in srgb, var(--accent-primary) 28%, transparent);
+}
+
+.flow-egg-tip {
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.75;
+}
+
+@keyframes flowEggIn {
+  0% { opacity: 0; transform: translateY(16px) scale(0.9); }
+  60% { opacity: 1; transform: translateY(-4px) scale(1.02); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes flowEggOut {
+  to { opacity: 0; transform: translateY(-10px) scale(0.97); }
+}
+
+/* 轻提示条（toast）：顶部悬浮胶囊，低对比、自动淡出、不阻断交互
+   三级语义：toast-info（信息）/ toast-action（需操作）/ toast-error（失败） */
+.toast {
+  position: fixed;
+  top: 134px;
+  left: 50%;
+  z-index: 80;
+  max-width: min(560px, 88vw);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 20px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  text-align: left;
+  pointer-events: none;
+  opacity: 0.95;
+  /* 独立浮层无玻璃祖先，可直接使用真实模糊 + 镜面边缘 */
+  background:
+    linear-gradient(var(--glass-fill), var(--glass-fill)) padding-box,
+    var(--glass-rim) border-box;
+  border: 1px solid transparent;
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: var(--menu-shadow);
+}
+
+/* 文案占据剩余空间，过长时换行而不是撑破胶囊 */
+#toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.5;
+}
+
+/* 关闭按钮：复用 .ag-close 的设计语言（平时半透明小 ×，hover 才泛起底色） */
+.toast-close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.55;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  /* 胶囊本体 pointer-events:none，这里单独开启，保证 × 可点 */
+  pointer-events: auto;
+  transition: opacity 0.16s ease, background 0.16s ease;
+}
+
+.toast-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+}
+
+/* 进度条：贴胶囊底部内缘，线性收缩表示剩余时间 */
+.toast-progress {
+  position: absolute;
+  left: 20px;
+  right: 10px;
+  bottom: 3px;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-secondary) 30%, transparent);
+  transform-origin: left center;
+  animation: toastProgress var(--toast-duration, 4000ms) linear forwards;
+  pointer-events: none;
+}
+
+@keyframes toastProgress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* 需操作级：主色描边与文字，提示「有下一步要做」 */
+.toast.toast-action {
+  color: var(--accent-primary);
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, transparent);
+}
+
+.toast.toast-action .toast-progress {
+  background: color-mix(in srgb, var(--accent-primary) 60%, transparent);
+}
+
+/* 错误级：错误色描边与文字，视觉权重最高 */
+.toast.toast-error {
+  color: var(--accent-error);
+  border-color: color-mix(in srgb, var(--accent-error) 55%, transparent);
+}
+
+.toast.toast-error .toast-progress {
+  background: color-mix(in srgb, var(--accent-error) 65%, transparent);
+}
+
+.toast.toast-in {
+  animation: toastIn 0.38s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
+.toast.toast-out {
+  animation: toastOut 0.4s ease forwards;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    /* 液态汇聚：上浮 + 模糊消散，宽度保持不变 */
+    transform: translate(-50%, -12px);
+    filter: blur(5px);
+  }
+  to {
+    opacity: 0.95;
+    transform: translate(-50%, 0);
+    filter: blur(0);
+  }
+}
+
+@keyframes toastOut {
+  from {
+    opacity: 0.95;
+    transform: translate(-50%, 0);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -10px);
+    filter: blur(5px);
+  }
+}
+
+/* 动效降级：去掉进出场位移与模糊，进度条改为静态 */
+@media (prefers-reduced-motion: reduce) {
+  .toast.toast-in,
+  .toast.toast-out {
+    animation: none;
+  }
+
+  .toast-progress {
+    animation: none;
+    transform: scaleX(0);
+  }
+}
+
+/* 亮色控制舱沿用 #control-pod 的实色底（--pod-solid），不建立 backdrop root；
+   旧版的 --glass-fill 半透明覆盖已移除，避免亮模式又变回透明。 */
+
+.kb-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* 同心圆角：外 20px − 内边距 12px = 内部控件 8px */
+  padding: var(--radius-popover-pad);
+  /* 宽度随分组栅格自适应：四档 seg（音色 / 界面缩放）需要更宽的整行空间 */
+  width: clamp(320px, 92vw, 380px);
+  max-width: calc(100vw - 40px);
+  border-radius: var(--radius-popover);
+  /* 配置菜单内部滚动：面板高度封顶，超出部分在面板里滚，滚动条常驻可见。
+     根元素 zoom 放大后 vh 本身不折算（100vh 会渲染成 100vh × zoom），
+     除以 --ui-scale（renderUiScale 写入）才能保证面板底边留在视口里、能滚到最后一行。 */
+  max-height: calc((100vh - 140px) / var(--ui-scale, 1));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 预留滚动条槽位：展开时不会因为滚动条出现 / 消失让控件横向跳一下。
+     这里不给 scrollbar-width / scrollbar-color：Chromium 一旦写了这两项就会忽略
+     ::-webkit-scrollbar 的自定义外观，退回系统overlay滚动条（macOS 默认不显示），
+     结果就是「明明能滚，却看不见条」。 */
+  scrollbar-gutter: stable both-edges;
+  -webkit-overflow-scrolling: touch;
+  /* 形变从右上角触发按钮处展开 */
+  transform-origin: top right;
+}
+
+/* 细条 + 滑块，与曲库菜单同一套观感；轨道只留一层淡底，滑块两端避开面板圆角 */
+.kb-popover::-webkit-scrollbar {
+  width: 8px;
+}
+
+.kb-popover::-webkit-scrollbar-track {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border-radius: 999px;
+  margin: 14px 0 12px;
+}
+
+.kb-popover::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--accent-primary) 62%, transparent);
+  background-clip: padding-box;
+}
+
+.kb-popover::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--accent-primary) 82%, transparent);
+}
+
+.kb-popover::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--accent-primary) 95%, transparent);
+}
+
+/* ---------- 配置面板：分组 + 栅格 + 开关 ---------- */
+/* 分组之间的间距由 group 的 padding 承担，面板本身不再用 gap */
+.kb-popover {
+  gap: 0;
+}
+
+.kb-pop-body {
+  display: flex;
+  flex-direction: column;
+  /* 底部留白放在滚动内容上：flex 滚动容器自身的 padding-bottom 在某些 Chromium/WebView2
+     版本下不计入可滚动区域，会导致最后一行贴住面板底边被裁切；改由内容承担则一定可滚动 */
+  padding-bottom: 10px;
+}
+
+.kb-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--menu-border);
+}
+
+.kb-pop-group:first-child {
+  border-top: 0;
+  padding-top: 6px;
+}
+
+/* 分组标题：纯文字 + 细分隔线，不吸顶、不吃背景 */
+/* 早期给 sticky 标题加了 var(--glass-fill) 背景与模糊，实际渲染成一块突兀的深色矩形，已移除 */
+.kb-pop-group-title {
+  margin: 0;
+  padding: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.kb-pop-grid {
+  display: grid;
+  gap: 10px 12px;
+}
+
+/* 扁平内联模式（识谱练习主界面的控制舱第二行）：不套分组与标题，字段横排成一行，
+   标签在左、控件在右，与单和弦 / 进行两组选项的视觉密度一致 */
+.kb-pop-grid--inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+
+.kb-pop-grid--inline .kb-pop-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kb-pop-grid--inline .kb-pop-field--wide {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.kb-pop-grid--inline .switch {
+  justify-content: flex-start;
+}
+
+.score-config {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 常规行：左侧标签固定列宽，右侧控件右对齐成一条竖线。
+   列宽 100px 是为了容下英文最长标签（Root adaptation / Forgiving repeat），
+   旧的 84px 在英文界面会溢出到控件列。 */
+.kb-pop-field {
+  display: grid;
+  grid-template-columns: 100px 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 任何控件都不允许撑破栅格列宽 */
+.kb-pop-field > * {
+  min-width: 0;
+}
+
+/* 面板内的分段按钮一律等分填满胶囊；此前只有 wide 行生效，
+   力度感应这类常规行会按内容宽度靠左排，右侧留下大片空胶囊 */
+.kb-popover .seg-group .btn.seg {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+
+/* 语言按钮数量随导入的语言包变化，必须按内容收拢，不能被等分拉宽 */
+.kb-popover .locale-actions > .seg-group .btn.seg {
+  flex: 0 0 auto;
+}
+
+/* 整行控件（多档 seg / 语言行）：标签在上、控件在下 */
+.kb-pop-field--wide {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+/* 只约束整行字段的直接子级 seg-group：语言行内部的 #locale-group 不能被撑成 100%，
+   否则它会把「导出 / 导入」挤出面板并让首个语言按钮溢出左边界 */
+.kb-pop-field--wide > .seg-group {
+  width: 100%;
+}
+
+.kb-pop-field--wide > .seg-group .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 语言行：按钮组按内容收拢，导入导出工具固定在右侧；语言包多时允许换行 */
+.locale-actions {
+  flex-wrap: wrap;
+}
+
+.locale-actions > .seg-group {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.locale-actions > .seg-group .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* 开关：轨道 + 滑块 + 档位文字，状态不再写进文案 */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 开关：一套胶囊，设置面板（.switch）与跟弹工具条（.fc-toggle 里的勾选框）共用。
+   槽＝半透明 chip 底 + 1px 淡描边，不叠任何内高光、外发光；开启时整槽换平色主题色、珠子转白。
+   玻璃感只靠「槽是凹的、珠子是浮的」这层结构，不靠反光堆料；渐变也不能用——135° 渐变在一颗
+   18px 的胶囊上必然一头亮一头暗，就是油腻感的来源。尺寸固定 34×18、珠子 12、行程 16、动效曲线统一 */
+.switch-track,
+.fc-toggle input[type='checkbox'] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 34px;
+  height: 18px;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--menu-border) 58%, transparent);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.switch.on .switch-track,
+.fc-toggle input[type='checkbox']:checked {
+  background: var(--accent-fill);
+  border-color: color-mix(in srgb, var(--accent-primary) 34%, transparent);
+}
+
+.switch-thumb,
+.fc-toggle input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  box-shadow: 0 1px 1.5px rgba(8, 12, 16, 0.26);
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.switch.on .switch-thumb,
+.fc-toggle input[type='checkbox']:checked::after {
+  transform: translateX(16px);
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(8, 12, 16, 0.2);
+}
+
+.switch-text {
+  min-width: 30px;
+  text-align: right;
+  color: var(--text-secondary);
+}
+
+.switch.on .switch-text {
+  color: var(--text-primary);
+}
+
+.switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 数值滑块：滑轨 + 数值气泡 */
+.slider-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.slider-field input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent-primary);
+}
+
+.slider-field output {
+  min-width: 48px;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* stepper 数值 */
+.shift-value {
+  min-width: 22px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 面板内所有控件遵循 R内 = R外 − Padding 的同心约束 */
+.kb-popover .btn,
+.kb-popover .select,
+.kb-popover .seg-group,
+.kb-popover .shift-box {
+  border-radius: var(--radius-popover-inner);
+}
+
+/* 面板内下拉铺满面板宽度，避免原生可定制下拉的异步宽度影响布局 */
+.kb-popover .select {
+  width: 100%;
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    /* 由右上角按钮胶囊展开：非等比 scale + 全圆角收敛为同心圆角 */
+    border-radius: 999px;
+    transform: scale(0.36, 0.2);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    border-radius: var(--radius-popover);
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+/* 说明：弹层入场已统一由下方「液态过渡系统」的 @starting-style 驱动
+   （圆角收敛 + 上浮 + 模糊消散），此 keyframes 仅作备用参考，不再被引用 */
+
+.kb-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  /* 内容变多（如导入多套语言包）时允许换行，避免撑破固定宽度面板 */
+  flex-wrap: wrap;
+}
+
+/* 语言行：只保留语言切换胶囊，靠右对齐单行排开，不再有会被挤到下一行的导入导出工具 */
+.locale-actions {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* 胶囊按内容宽度收拢，语言变多时横向扩展而不是换行 */
+#locale-group {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+#locale-group .btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 语言组同样收成紧凑小胶囊（沿用 seg-compact 的 2px 内衬与满圆角），
+   这里只把 ID 选择器压住的字号与内边距收回到小胶囊档位 */
+.kb-popover #locale-group.seg-compact .btn.seg {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  border-radius: 999px;
+}
+
+.kb-pop-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.kb-pop-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--menu-border);
+}
+
+.kb-pop-brand strong {
+  font-size: 15px;
+  letter-spacing: 0.4px;
+  color: var(--text-primary);
+}
+
+.kb-pop-brand span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* 换挡（分段组）的选中态：平色填充、无描边、无内外高光。
+   和开关的区别就落在结构上——开关是「凹槽 + 会滑的珠子」，换挡是「一排平色片」，
+   所以这里绝不能跟着开关上渐变或高光：一颗实色片只占一侧，叠了渐变就成了半边亮半边暗 */
+.timbre-group .btn.seg.active {
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  font-weight: 600;
+}
+
+/* 分段组的选中态：此前只有音色组有高亮，界面缩放 / 语言组的 active 是不可见的 */
+.seg-group .btn.seg.active {
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  font-weight: 600;
+}
+
+/* 三项及以上的换挡（音色 / 力度感应 / 判定模式 / 界面缩放）统一缩成右侧一枚紧凑小胶囊：
+   只占内容宽度、内边距收小、圆角拉满；选中片仍是平色填充，不叠高光与描边。
+   音色标签更长，按文字定宽并允许折行，任何语言都不裁字。 */
+.kb-popover .seg-compact {
+  justify-self: end;
+  display: inline-flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+}
+.kb-popover .seg-compact > * + * {
+  border-left: 0;
+}
+.kb-popover .seg-compact .btn.seg {
+  flex: 0 0 auto;
+  min-width: 42px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease;
+}
+.kb-popover .seg-compact .btn.seg.active {
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  font-weight: 600;
+}
+.kb-popover .timbre-group .btn.seg {
+  min-width: max-content;
+  padding: 4px 8px;
+}
+.kb-popover .seg-compact.disabled {
+  opacity: 0.55;
+}
+.kb-popover .seg-compact.disabled .btn.seg {
+  cursor: not-allowed;
+}
+/* 变态档用一点沉稳的红标出「更凶」，双主题各自配对比足够的文字色 */
+.kb-popover .judge-mode-group .btn.seg[data-value='brutal'].active {
+  background: var(--judge-brutal-fill);
+  color: var(--judge-brutal-on-fill);
+}
+
+/* 滑块与加减数值控件：取消胶囊外框，只保留控件本体与必要的横向间距 */
+.bpm-box,
+.shift-box,
+.kb-popover .shift-box,
+.octave-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+
+/* 配置面板里的步进器与开关项对齐到同一右边界，避免「小节重复检测」等行控件偏左 */
+.kb-pop-field > .shift-box {
+  justify-content: flex-end;
+}
+
+/* 小节重复检测的数值文本定宽：在「关闭 / 零错误 N 遍」之间切换时不挤动加减按钮 */
+#score-repeat-stepper .shift-value {
+  min-width: 74px;
+  text-align: center;
+}
+
+.shift-label,
+#bpm-value,
+#octave-value,
+#transpose-value {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 24px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* BPM 数字：点击原位编辑 */
+#bpm-value {
+  cursor: text;
+  border-bottom: 1px dashed transparent;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+#bpm-value:hover {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-primary);
+}
+
+#bpm-input {
+  width: 3.2em;
+  font-size: 12px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  background: var(--glass-surface);
+  border: 1px solid var(--accent-primary);
+  border-radius: 6px;
+  padding: 1px 4px;
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 20%, transparent);
+}
+
+/* 隐藏 number input 的上下箭头 */
+#bpm-input::-webkit-outer-spin-button,
+#bpm-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+#bpm-input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+#bpm-slider {
+  /* 缩短三分之一（110 → 74）：BPM 是粗调，长条比这颗小滑杆占的位置更贵 */
+  width: 74px;
+  accent-color: var(--accent-primary);
+}
+
+.hidden {
+  /* 不再 !important：显隐需要参与过渡（allow-discrete）才能有液态收放效果；
+     覆盖后定义的 display:flex 等规则由下方 .hidden.hidden 双类提升特异性完成 */
+  display: none;
+}
+
+/* ---------- 中部：和弦信息浮岛 ---------- */
+
+#stage {
+  position: relative; /* 完成浮字的定位上下文：脱离浮岛滚动容器，光晕不被裁 */
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  min-height: 0;
+}
+
+/* 进行页环境光：跟随当前激活和弦的色彩族主色在背景晕开。
+   族色由 app.ts 写入 --prog-aura-family（族色变量）与 --prog-aura-alpha（12%~18%）；
+   换和弦时颜色与透明度平滑过渡，让"当前和声色彩"渗进整个画面。 */
+#stage::before {
+  content: '';
+  /* 固定到视口：它只是画面底色的环境光。
+     原来 inset: -10% -6% 的绝对定位会把 #stage 的滚动溢出区向四周撑大，
+     WebView2 的经典滚动条下就会常驻横 / 纵向滚动条（页面内容其实并没有超高）。 */
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  /* 用静态径向遮罩 + 实色背景：换和弦时只过渡 background-color，
+     不整层替换带 color-mix / transparent 的径向渐变，避免 Chromium 在重绘全屏渐变时闪黑闪白 */
+  background-color: var(--prog-aura-family, transparent);
+  -webkit-mask-image: radial-gradient(
+    58vmax 58vmax at 50% 46%,
+    #000 0%,
+    rgba(0, 0, 0, 0.45) 42%,
+    transparent 72%
+  );
+  mask-image: radial-gradient(
+    58vmax 58vmax at 50% 46%,
+    #000 0%,
+    rgba(0, 0, 0, 0.45) 42%,
+    transparent 72%
+  );
+  transition:
+    opacity 300ms var(--ease-soft),
+    background-color 300ms var(--ease-soft);
+}
+
+/* 仅进行模式点亮环境光；其它模式完全隐去，不干扰单和弦与自由弹奏 */
+body.mode-progression #stage::before {
+  opacity: var(--prog-aura-alpha, 12%);
+}
+
+#chord-island {
+  position: relative;
+  z-index: 1;
+  /* 宽度三段式（与用户规格一致）：
+     < 768px  固定 768px，不自适应缩小 —— 由页面横向滚动条承载
+     768–2048px  90vw，随窗口自适应
+     ≥ 2048px  80vw，宽屏留出两侧余量 */
+  width: 768px;
+  height: 100%;
+  padding: 18px 32px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 2.2vh, 22px);
+  border-radius: var(--radius-lg);
+  /* 所有视窗的主卡片：取消边框与玻璃底色，暂时全透明融入背景 */
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  /* 溢出保护：内容超高时滚动而非静默裁切（滚动条已在文末细化） */
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* 惩罚态进出：底色/发光柔和过渡，位移与缩放带回弹 */
+  transition:
+    background 0.5s var(--ease-soft),
+    border-color 0.5s var(--ease-soft),
+    box-shadow 0.5s var(--ease-soft),
+    transform 0.5s var(--ease-spring);
+}
+
+/* 成功 / 惩罚态：卡片自身不再画光晕或描边，反馈全部交给 body::after 的环境晕染。
+   卡片只负责文字、音名与提示行的语义着色，避免状态切换时重新浮出卡片轮廓。 */
+#chord-island.penalty-mode,
+#chord-island.success-mode {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+html[data-theme='dark'] #chord-island.penalty-mode,
+html[data-theme='dark'] #chord-island.success-mode {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::after,
+  body.state-success::after,
+  body.state-penalty::after,
+  body.state-penalty-flash::after,
+  body.aura-pulse.state-success::after,
+  body.aura-pulse.state-penalty::after,
+  body.aura-pulse.state-penalty-flash::after {
+    animation: none;
+    transition: none;
+  }
+}
+
+#iso-panel:not(.hidden),
+#prog-panel:not(.hidden) {
+  min-height: 0;
+}
+
+.chord-symbol {
+  font-size: clamp(34px, 9vh, 64px);
+  font-weight: 800;
+  letter-spacing: 2px;
+  line-height: 1.18;
+  /* 给 j / g 等下伸部留出字形空间，避免与下一行音名胶囊相撞 */
+  padding-bottom: 0.08em;
+  color: var(--text-primary);
+  text-shadow: 0 4px 24px rgba(0, 168, 175, 0.25);
+}
+
+.chord-symbol.small {
+  font-size: clamp(20px, 5vh, 34px);
+}
+
+/* 浮岛信息层级：级数徽章 / 等宽音名 / 弱化提示，纵向节奏舒展。
+   必须带 :not(.hidden)：ID 级 display 会压过类级 .hidden，导致面板该藏时仍显示 */
+#iso-panel:not(.hidden),
+#prog-panel:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 2vh, 20px); /* 信息行间距随视口高度自适应，充分利用屏幕空间 */
+  line-height: 1.6;
+  /* 全部信息行统一居中对齐，消除各行起始参差 */
+  text-align: center;
+}
+
+/* 自由弹奏：实时识别结果（面板显隐走统一液态过渡） */
+.free-panel:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 2vh, 20px);
+  line-height: 1.6;
+  text-align: center;
+  /* 浮岛是 overflow-y:auto 的居中容器：内容一旦超高，顶部会被裁掉且滚不到。
+     自由面板允许整体收缩，收缩量全部落在钢琴卷帘上（见 .piano-roll） */
+  min-height: 0;
+}
+
+.free-panel > * {
+  flex-shrink: 0;
+}
+
+/* 自由面板在场时浮岛改为顶部对齐 + 面板上下 margin:auto：
+   放得下时视觉上仍垂直居中；万一内容超高，auto margin 归零、溢出落在底部并可滚动到，
+   而不是居中容器那样上下各裁一截、顶部永远滚不到 */
+#chord-island:has(.free-panel:not(.hidden)) {
+  justify-content: flex-start;
+}
+
+.free-panel:not(.hidden) {
+  margin-block: auto;
+}
+
+/* 自由弹奏钢琴卷帘：纵向只表示音高（每半音等距，只画 C 线），横向只表示时间（条长 = 按住时值）。
+   纯线条元素，无容器底色/圆角/阴影，不与卡片体系冲突；高度由 pianoRoll.ts 跟随键盘区（等高）设定 */
+.piano-roll {
+  position: relative;
+  /* 固定宽度的视窗，不再按 82% 收缩；窄窗口下以面板宽度为上限 */
+  width: 640px;
+  max-width: 100%;
+  height: 136px; /* 脚本就位前的兜底值；之后 = 键盘高度 × 1（等高），浮岛放不下时按此上限收缩 */
+  overflow: hidden;
+  /* 面板内唯一可收缩的元素：高度不够时卷帘让位，主符号与音名清单不动 */
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.pr-field {
+  position: absolute;
+  inset: 0;
+  /* 左缘渐隐：松开的音从这里滑出 */
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 36px);
+  mask-image: linear-gradient(90deg, transparent 0, #000 36px);
+}
+.pr-grid,
+.pr-track {
+  position: absolute;
+  inset: 0;
+}
+.pr-track {
+  will-change: transform;
+}
+.pr-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition: top 130ms var(--ease-soft, ease), height 130ms var(--ease-soft, ease), opacity 130ms ease;
+}
+.pr-row-c {
+  border-top: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+.pr-row-root {
+  background: color-mix(in srgb, var(--accent-active) 10%, transparent);
+}
+.pr-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  pointer-events: none;
+}
+.pr-side {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 46px;
+  border-left: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  pointer-events: none;
+}
+.pr-side span {
+  position: absolute;
+  transform: translateY(-50%);
+  font: 10px/1 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: top 130ms var(--ease-soft, ease);
+}
+.pr-side .pr-c {
+  right: 6px;
+}
+.pr-side .pr-tag {
+  right: 26px;
+  font: 600 10px/1 var(--font-sans, 'Segoe UI', sans-serif);
+  color: var(--accent-primary);
+}
+.pr-bar {
+  position: absolute;
+  min-width: 18px; /* 与 pianoRoll.ts 的 MIN_NOTE_PX 一致：短时值的音按固定宽度画 */
+  border-radius: 3px;
+  /* 浓度变量由 pianoRoll.ts 的 tint() 写：根音最浓 → 其他和弦音淡一档 → 和弦外音最淡，
+     同一层里越往高音区越淡。这里只负责混色，不再用中性灰 */
+  background: color-mix(in srgb, var(--pr-tone, var(--accent-primary)) var(--pr-fill, 12%), transparent);
+  border: 1px solid color-mix(in srgb, var(--pr-tone, var(--accent-primary)) var(--pr-line, 30%), transparent);
+  transform-origin: left center;
+  /* 纵向范围缩放时条的位置与粗细走同一条曲线，避免跳变 */
+  transition: top 130ms var(--ease-soft, ease), height 130ms var(--ease-soft, ease);
+}
+/* 按住越久光晕越浓：发光层挂在伪元素上，不占布局、不影响条内文字对比度。
+   动画跑一次停在终态；松手去掉 .pr-hold 即熄 */
+.pr-bar::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 15px 2px color-mix(in srgb, var(--pr-tone, var(--accent-primary)) 85%, transparent);
+}
+.pr-bar.pr-hold::after {
+  animation: prHoldGlow 2.8s ease-out both;
+}
+@keyframes prHoldGlow {
+  from {
+    opacity: 0;
+  }
+  60% {
+    opacity: calc(var(--pr-glow, 0.4) * 0.7);
+  }
+  to {
+    opacity: var(--pr-glow, 0.4);
+  }
+}
+.pr-bar.pr-root {
+  /* 根音不只更满，还要更亮：往浅青偏一点，与「淡一档」的和弦音拉开层次 */
+  --pr-tone: color-mix(in srgb, var(--accent-primary) 56%, #8ff6ec);
+  border-color: color-mix(in srgb, var(--accent-primary) 60%, #8ff6ec);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent-primary) 45%, transparent);
+}
+.pr-bar.pr-extra {
+  border-style: dashed;
+}
+.pr-bar.pr-enter {
+  /* 入场沿用带落地压缩的 hoGrow 关键帧（155ms，scaleY 轻弹一下）；与琴键交接动画无关 */
+  animation: hoGrow 155ms ease-in both;
+}
+@keyframes hoGrow {
+  0% {
+    transform: scaleY(0);
+  }
+  62% {
+    transform: scaleY(1);
+    animation-timing-function: cubic-bezier(0.3, 0, 0.4, 1);
+  }
+  76% {
+    transform: scaleY(0.94);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+.pr-lab {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+.pr-lab b {
+  font-weight: 600;
+  color: var(--text-primary);
+  opacity: var(--pr-att, 1);
+}
+.pr-bar.pr-root .pr-lab b {
+  color: #fff;
+  opacity: 1;
+}
+.pr-lab i {
+  opacity: var(--pr-att, 1);
+}
+.pr-lab i {
+  font-style: normal;
+  font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  color: var(--text-secondary);
+}
+
+/* 学谱面板：谱面是纯 SVG 线条元素，无底色/圆角/阴影，不与卡片体系冲突 */
+.score-panel:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(6px, 1.4vh, 14px);
+  line-height: 1.6;
+  text-align: center;
+  width: 100%;
+}
+
+.score-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.score-title {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.score-progress {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.score-sheet {
+  --score-scroll-thumb: transparent;
+  position: relative;
+  width: min(820px, 94%);
+  min-height: 140px;
+  overflow-x: auto; /* 单行小节流：横向滚动，下一小节自然露出 */
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--score-scroll-thumb) transparent;
+}
+
+/* 滚动条默认隐形：悬停或内部聚焦才显现，避免静置时下方出现一条线 */
+.score-sheet:hover,
+.score-sheet:focus-within,
+.score-sheet:active {
+  --score-scroll-thumb: color-mix(in srgb, var(--accent-primary) 52%, transparent);
+}
+
+.score-sheet::-webkit-scrollbar {
+  height: 8px;
+}
+
+.score-sheet::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.score-sheet::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--score-scroll-thumb);
+  transition: background 0.18s ease;
+}
+
+.score-sheet::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent-primary) 70%, transparent);
+}
+
+.score-svg-host {
+  display: inline-block;
+  width: auto;
+  vertical-align: top;
+}
+
+/* 识谱练习按键反馈：扁平状态条。独立 DOM，不触碰 VexFlow 音符几何。
+   L2 映射按住时长，L1 命中用短确认条，错音直接红条；无百分比、无边框、无发光。 */
+.score-time-bar {
+  --progress-pct: 0%;
+  position: absolute;
+  width: 72px;
+  height: 5px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.score-time-bar-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: var(--chip-bg);
+}
+
+.score-time-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--progress-pct);
+  border-radius: 2px;
+  background: var(--accent-primary);
+  /* 变色带轻微缓动，状态切换不生硬；配合 is-color-shift 的短促明度脉冲 */
+  transition: background 0.18s ease;
+}
+
+/* 状态切换瞬间的明度脉冲：让"变色"本身可被察觉 */
+.score-time-bar.is-color-shift .score-time-bar-fill {
+  animation: scoreBarColorShift 0.26s ease-out;
+}
+
+@keyframes scoreBarColorShift {
+  0% { filter: brightness(1.55); }
+  100% { filter: brightness(1); }
+}
+
+/* 错音：红色实心，不做渐变与发光（超时的红色+剧烈抖动由下方 is-overdue 块统一负责） */
+.score-time-bar.is-error .score-time-bar-fill {
+  background: var(--accent-error);
+}
+
+/* 三态色彩：太短(<0.82) 青 / 适中(0.82~1.35) 绿 / 太长(>=1.35) 红。
+   规则顺序按 太短 → 适中 → 满格 → 超时 排列，确保超时红色最终生效。 */
+
+/* 太短：低饱和度主题色（主色占比 19%，较上一版再降一半） */
+.score-time-bar.is-short .score-time-bar-fill {
+  background: color-mix(in srgb, var(--accent-primary) 19%, #8a949e);
+}
+
+/* 接近满值(0.82~1.35)：绿色 + 轻微左右抖动，提示即将超时、应松手 */
+.score-time-bar.is-near-full {
+  animation: scoreBarNearFull 0.14s ease-in-out infinite alternate;
+}
+
+.score-time-bar.is-near-full .score-time-bar-fill {
+  background: var(--accent-active);
+}
+
+@keyframes scoreBarNearFull {
+  from { transform: translateX(-1px); }
+  to { transform: translateX(1px); }
+}
+
+/* 100%：满格转绿，提示松开（须排在 is-overdue 之前） */
+.score-time-bar.is-full .score-time-bar-fill {
+  background: var(--accent-active);
+}
+
+/* 超过上限：剧烈抖动 + 红色，未松手也立即标明超时（最后声明覆盖绿色） */
+.score-time-bar.is-overdue {
+  animation: scoreBarOverdue 0.055s linear infinite alternate;
+}
+
+.score-time-bar.is-overdue .score-time-bar-fill {
+  background: var(--accent-error);
+}
+
+@keyframes scoreBarOverdue {
+  from { transform: translateX(-3px); }
+  to { transform: translateX(3px); }
+}
+
+/* 松键判定：成功变绿淡出，失败变红淡出；不做位移 / 抖动 / 发光 */
+.score-time-bar.is-success {
+  opacity: 0;
+  transition: opacity 0.44s ease;
+}
+
+.score-time-bar.is-success .score-time-bar-fill {
+  background: var(--accent-active);
+}
+
+.score-time-bar.is-fail {
+  opacity: 0;
+  transition: opacity 0.4s ease 0.12s;
+}
+
+.score-time-bar.is-fail .score-time-bar-fill {
+  background: var(--accent-error);
+}
+
+/* VexFlow 音符高亮：当前音主题色光晕、已弹对淡化、错误闪红。
+   VexFlow 在 path 上写内联 stroke="#444" fill="none"，普通 CSS 规则优先级不足，
+   故用 !important 覆盖；颜色跟随主题变量。 */
+.score-svg-host .score-note-idx path {
+  transition: stroke 0.18s ease, opacity 0.18s ease;
+}
+
+/* 当前待弹音符：对整个音符 group（符头 + 符干 + 符尾）统一发光，头尾连成一体；
+   半径收敛到 2~5px，避免符干出现粗竖向光带 */
+.score-svg-host .score-note-idx.is-current {
+  filter: drop-shadow(0 0 2px var(--accent-primary))
+    drop-shadow(0 0 5px color-mix(in srgb, var(--accent-primary) 55%, transparent));
+  animation: scoreCurrentGlow 1.6s ease-in-out infinite;
+}
+
+@keyframes scoreCurrentGlow {
+  0%, 100% {
+    filter: drop-shadow(0 0 1.5px color-mix(in srgb, var(--accent-primary) 65%, transparent))
+      drop-shadow(0 0 4px color-mix(in srgb, var(--accent-primary) 40%, transparent));
+  }
+  50% {
+    filter: drop-shadow(0 0 2.5px var(--accent-primary))
+      drop-shadow(0 0 6px color-mix(in srgb, var(--accent-primary) 65%, transparent));
+  }
+}
+
+.score-svg-host .score-note-idx.is-passed path {
+  opacity: 0.38;
+}
+
+/* 小节重复练习：当前音虽仍在已通过集合内，仍需保持清晰可辨 */
+.score-svg-host .score-note-idx.is-current.is-passed path {
+  opacity: 1;
+}
+
+.score-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.score-presets {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.score-beat-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.8;
+  line-height: 1.4;
+}
+
+.score-import-label {
+  position: relative;
+  cursor: pointer;
+}
+
+.hidden-input {
+  display: none;
+}
+
+/* ---------- MIDI 跟弹 ---------- */
+
+.follow-panel:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+}
+
+.follow-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.follow-file {
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.follow-title {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-align: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右栏：进度 + 实时和弦检测；检测行贴在进度上方的信息条空白区，
+   不落在卷帘上，也不增加 head 高度 */
+.follow-right {
+  position: relative;
+  min-width: 0;
+  text-align: right;
+}
+
+.follow-detected {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  margin-bottom: 2px;
+  color: var(--fam-hint, var(--accent-primary));
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-shadow: 0 0 8px color-mix(in srgb, var(--fam-hint, var(--accent-primary)) 35%, transparent);
+  pointer-events: none;
+}
+
+.follow-detected.hidden {
+  display: none;
+}
+
+.follow-progress {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.follow-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 118px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--menu-surface) 72%, transparent);
+}
+
+.follow-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 浮动「转成进行」按钮：绝对定位浮在卷帘右上角，
+   不进 .follow-controls、不占布局流，卷帘高度不受影响。
+   半透明磨砂 + 无边框：贴着卷帘而不抢视觉焦点。 */
+.follow-convert {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--menu-surface) 42%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 500;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--bg-canvas) 42%, transparent);
+  transition: color 0.2s ease, background 0.2s ease;
+}
+
+.follow-convert:hover {
+  background: color-mix(in srgb, var(--menu-surface) 62%, transparent);
+  color: var(--text-primary);
+}
+
+.follow-convert.hidden {
+  display: none;
+}
+
+/* ---------- 跟弹控制区：单行工具条 ----------
+   按《产品经理有话说》第 106 行：少用胶囊，能不加容器就不加容器。
+   所以这里不再套外层胶囊，分组只靠组名 + 细分隔线，控件自己承担点击面积。
+   顺序：音源 → 传输两键（▶/⏸ 二合一 + ⏹）→ 状态 → 速度 → 跟节拍器 → 循环（A–B 勾选后展开）→ 左右手。 */
+.follow-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+/* 传输键：跟弹视窗里层级最高的操作，用主题色 + 光晕把它从工具条里拎出来 */
+.fc-transport {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 26%, transparent),
+    0 0 14px -4px color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  flex: none;
+}
+
+.fc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: color-mix(in srgb, var(--accent-primary) 62%, var(--text-primary));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.08s ease, box-shadow 0.16s ease;
+}
+
+.fc-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  flex: none;
+}
+
+.fc-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  color: var(--text-primary);
+  box-shadow: 0 0 12px -3px color-mix(in srgb, var(--accent-primary) 70%, transparent);
+}
+
+.fc-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.97);
+}
+
+.fc-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.fc-btn:disabled {
+  opacity: 0.34;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* 主操作：▶ / ⏸ 二合一，实心主题色 + 外发光，图标随播放状态互换 */
+.fc-play {
+  color: var(--accent-on-fill);
+  font-weight: 600;
+  background: var(--accent-fill);
+  box-shadow: 0 0 16px -2px color-mix(in srgb, var(--accent-primary) 70%, transparent);
+}
+
+.fc-play svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 同一颗键：待播放/暂停时是 ▶，播放中是 ⏸ */
+.fc-play .fc-icon-pause {
+  display: none;
+}
+
+#follow-controls[data-transport='playing'] .fc-icon-play {
+  display: none;
+}
+
+#follow-controls[data-transport='playing'] .fc-icon-pause {
+  display: inline;
+}
+
+#follow-controls[data-transport='paused'] .fc-play {
+  box-shadow: 0 0 18px -1px color-mix(in srgb, var(--accent-primary) 80%, transparent);
+}
+
+#follow-controls[data-transport='paused'] .fc-play:hover:not(:disabled) {
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  filter: brightness(1.06);
+}
+
+/* 状态是文字，不是胶囊：只换颜色，不加边框底 */
+.fc-state {
+  flex: none;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 10px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+#follow-controls[data-transport='playing'] .fc-state {
+  color: var(--accent-primary);
+}
+
+#follow-controls[data-transport='paused'] .fc-state {
+  color: var(--accent-active);
+}
+
+.fc-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  background: var(--glass-border);
+}
+
+.fc-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fc-label {
+  color: var(--text-secondary);
+  font-size: 10px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.fc-value {
+  min-width: 34px;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.fc-speed {
+  flex: none;
+}
+
+.fc-speed input[type='range'] {
+  flex: none;
+  width: 104px;
+  height: 16px;
+  accent-color: var(--accent-primary);
+}
+
+.fc-speed.locked {
+  opacity: 0.55;
+}
+
+.fc-speed.locked input[type='range'] {
+  cursor: not-allowed;
+}
+
+.fc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* 胶囊开关：勾选框本体藏起来，玻璃轨道 + 珠子就是 on/off 的唯一反馈。
+   轨道、珠子、行程全部由 .switch-track / .switch-thumb 那一套共享（见上方「开关」块），
+   这里只补原生 input 需要被抹掉的系统外观 */
+.fc-toggle input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.fc-toggle input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.fc-toggle input[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 打开时连文字一起提亮，别让开关和说明文字各说各话 */
+.fc-toggle:has(input[type='checkbox']:checked) {
+  color: var(--text-primary);
+}
+
+/* 分组只保留组名 + 左侧细分隔线，不再给每个组套一层药丸壳 */
+.fc-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+}
+
+.fc-group:not(:first-child) {
+  padding-left: 10px;
+}
+
+.fc-group:not(:first-child)::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 14px;
+  margin-top: -7px;
+  background: var(--glass-border);
+}
+
+.fc-group-label {
+  color: var(--text-secondary);
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.fc-group .select.narrow {
+  max-width: 96px;
+}
+
+.follow-track-picker {
+  position: relative;
+  flex: 0 1 148px;
+  min-width: 96px;
+}
+
+.follow-track {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+}
+
+.follow-track-caret {
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.follow-track-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 70;
+  width: max(260px, 100%);
+  max-height: 240px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-radius: var(--radius-popover);
+  box-shadow: var(--glass-shadow);
+}
+
+.follow-track-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--radius-ctl);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.follow-track-option:hover {
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+.follow-track-option.all {
+  border-bottom: 1px solid var(--glass-border);
+  border-radius: 0;
+  margin-bottom: 2px;
+  padding-bottom: 7px;
+  font-weight: 600;
+}
+
+.follow-track-foot {
+  padding: 4px 6px 0;
+  color: var(--text-secondary);
+  font-size: 10px;
+  text-align: right;
+}
+
+.fc-import {
+  flex: none;
+  cursor: pointer;
+}
+
+/* 全局节拍器播放中：跟随节拍器被临时锁定 */
+.fc-toggle.forced {
+  opacity: 0.72;
+}
+
+.fc-toggle.forced input[type='checkbox'] {
+  cursor: not-allowed;
+}
+
+/* A/B 小节：与进行模式 loop 次数同一种填写样式——无边框数字，悬停/聚焦才浮出虚线与底色 */
+.follow-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.follow-range .follow-range-label {
+  color: var(--text-secondary);
+  font-size: 11px;
+  letter-spacing: 0.2px;
+}
+
+.follow-range input[type='number'] {
+  width: 2ch;
+  min-width: 2ch;
+  padding: 0 1px;
+  border: 0;
+  border-bottom: 1px dashed transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  cursor: text;
+  appearance: textfield;
+  -moz-appearance: textfield;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.follow-range input[type='number']::-webkit-outer-spin-button,
+.follow-range input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.follow-range input[type='number']:hover,
+.follow-range input[type='number']:focus {
+  border-bottom-color: var(--glass-border);
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+/* A–B 只在勾选循环后展开：宽度过渡带一点回弹，取消勾选立刻收回去不占位 */
+.follow-range.collapsible {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: max-width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.16s ease;
+}
+
+.follow-range.collapsible.open {
+  max-width: 120px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (max-width: 1100px) {
+  #mode-group .capsule {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+}
+
+/* 自由弹奏：和弦是主结果，沿用 .chord-symbol 的 800 字重、主色与青色辉光；
+   单音 / 音程 / 空态只是「读到了哪个音」的读数，降字重、改中性灰、去光晕与族色压感，
+   让「一个音」和「一个和弦」在第一眼就能分开。字号不变，切换时版面不跳动。 */
+#free-symbol:not([data-kind='chord']) {
+  font-weight: 400;
+  color: var(--text-secondary);
+  text-shadow: none;
+  filter: none;
+}
+
+/* 自由弹奏音名清单：中性弱读，不用跟和弦色彩相关的青色 */
+#free-notes {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+/* ============================================================
+   单和弦两层控制台
+   第一层 strategy-row：训练策略（怎么变），分段胶囊
+   第二层 range-console：练习范围（变什么），按乐理层级 ①池 ⊃ ②色彩族 ⊃ ③品质，
+   ④根音与品质正交，⑤推进方式修饰换根音序列。色彩族用颜色编码直观呈现。
+   ============================================================ */
+.iso-console {
+  position: relative; /* 作为统一浮层的定位锚点 */
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 上面的 !important 会压过通用 .hidden，切换模式时必须显式让旧控制台退出布局 */
+.iso-console.hidden {
+  display: none !important;
+}
+
+/* 顶栏紧凑触发条：点击开合统一控制台 */
+.iso-console-trigger {
+  min-width: 168px;
+  justify-content: flex-start;
+  font-weight: 600;
+}
+
+.iso-console-trigger.on {
+  color: #fff;
+  background: var(--accent-grad);
+  border-color: transparent;
+}
+
+/* 统一控制台浮层：策略层 + 范围层，脱离文档流不压扁下方 */
+.iso-console-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  transform-origin: top left;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(940px, calc(100vw - 60px));
+  padding: var(--radius-popover-pad);
+  border-radius: var(--radius-popover);
+  box-shadow: var(--menu-shadow);
+}
+
+/* 第一层：策略分段胶囊——分段控件是控件不是卡片，容器只做排布 */
+.strategy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0;
+}
+
+.strategy-chip {
+  flex: 1 1 auto;
+  min-width: 120px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: transparent;
+  cursor: pointer;
+  transition: transform 0.2s ease, background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.strategy-chip:hover {
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+}
+
+.strategy-chip.on {
+  color: #fff;
+  background: var(--accent-grad);
+  box-shadow: var(--accent-glow);
+  transform: translateY(-1px);
+}
+
+/* 新手教学态：非同根音策略禁用，避免点选打断指型分组序列 */
+.strategy-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
+.strategy-chip:disabled:hover {
+  color: var(--text-primary);
+  background: transparent;
+}
+
+/* 第二层：范围分组——浮层内禁止嵌套卡片，降级为「小标题 + 分隔线」纯分组 */
+.range-console {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0;
+  text-align: left;
+}
+
+.range-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.range-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.3px;
+}
+
+/* 摘要与标题同一行，纯文字不加胶囊，降低视觉噪音 */
+.range-summary {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.range-summary::before {
+  content: '·';
+  margin-right: 6px;
+  opacity: 0.5;
+}
+
+/* 巩固次数：与摘要同一行、靠右展示，保持纯文本标题行简约 */
+.head-streak {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.head-streak-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.head-streak .octave-stepper {
+  padding: 0;
+}
+
+.range-tier {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-left: 4px;
+  border-left: 2px solid color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  transition: opacity 0.25s ease;
+}
+
+.range-tier.dim {
+  opacity: 0.34;
+  pointer-events: none;
+}
+
+.tier-label {
+  flex: 0 0 84px;
+  padding-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.tier-label b {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  color: var(--accent-primary);
+  font-size: 10px;
+}
+
+.tier-note {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.tier-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+/* 通用范围 chip */
+.range-chip {
+  padding: 4px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--glass-surface);
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.range-chip:hover {
+  transform: translateY(-1px);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent-primary) 50%, transparent);
+}
+
+.range-chip.on {
+  color: #fff;
+  font-weight: 600;
+  border-color: transparent;
+  background: var(--accent-grad);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+}
+
+.range-chip.readonly {
+  cursor: default;
+  opacity: 0.85;
+}
+
+/* ② 色彩族：左侧族色竖条承载颜色编码，文字统一用高对比主色，
+   避免亮视图下浅族色文字与浅底对比不足；选中时用族色实底 + 主题自适应文字 */
+.family-chip {
+  --fam: var(--accent-primary);
+  position: relative;
+  padding: 5px 13px 5px 17px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--glass-surface);
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.family-chip::before {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 13px;
+  border-radius: 2px;
+  /* 4px 细条走墨色档：亮模式下霓虹金当细线时对比度只有 1.4:1，等于看不见 */
+  background: var(--fam-ink, var(--fam));
+}
+
+/* 和弦族色：音乐理论 → 色彩心理学的映射（详细推导见 chordCatalog.ts 顶部注释）。
+   六族霓虹体系，色值与 chordCatalog.ts 的 COLOR_FAMILIES 逐项对齐，改色必须两处同步。
+   每个族四枚 token，分工固定——全应用（单和弦 / 和弦进行 / 自由弹奏 / 圆盘 / 琴键）
+   涉及族色的规则一律只走这四枚，不再就地写色值：
+     · --fam-*       主色：实心填充、光晕、环境光、按压辉光（大面积的「颜色身份」）
+     · --fam-glow-*  霓虹外发光
+     · --fam-on-*    落在主色实心上的文字色
+     · --fam-ink-*   当字、当细条、当描边用的那一档（浅底上需要更实，见下方亮模式覆盖）
+   激活态文字色单列的原因：金黄与鲜绿明度极高，白字会发虚，改用深炭黑 #18181B；
+   其余四族维持纯白。全局薄荷青（--accent-primary）不参与任何和弦色彩编码。 */
+:root {
+  --fam-major: #FFC800;      /* 大三：多邻国金黄——明亮稳定 */
+  --fam-minor: #1CB0F6;      /* 小三：电光蔚蓝——悲伤内敛 */
+  --fam-dominant: #FF7A00;   /* 属七：活力炽橙——未解决张力 */
+  --fam-altered: #FF2E63;    /* 变化 / 增：赛博莓红——悬浮紧张 */
+  --fam-diminished: #A855F7; /* 减 / 半减：霓虹电紫——张力压抑 */
+  --fam-sus: #58CC02;        /* 挂留 / 开放：多邻国鲜绿——清爽开放 */
+
+  --fam-glow-major: rgba(255, 200, 0, 0.55);
+  --fam-glow-minor: rgba(28, 176, 246, 0.55);
+  --fam-glow-dominant: rgba(255, 122, 0, 0.60);
+  --fam-glow-altered: rgba(255, 46, 99, 0.60);
+  --fam-glow-diminished: rgba(168, 85, 247, 0.55);
+  --fam-glow-sus: rgba(88, 204, 2, 0.50);
+
+  --fam-on-major: #18181B;
+  --fam-on-minor: #FFFFFF;
+  --fam-on-dominant: #FFFFFF;
+  --fam-on-altered: #FFFFFF;
+  --fam-on-diminished: #FFFFFF;
+  --fam-on-sus: #18181B;
+
+  /* 墨色档：同一色相在「浅底」上的可读版本，专供文字 / 细条 / 描边这类小面积角色。
+     暗色主题里墨色 = 主色——霓虹本色就是为深底挑的；亮色主题把它往文字色里压一档
+     （见下方 html[data-theme='light']，不新增色值），实心填充仍取 --fam-*，
+     所以亮模式里那颗亮金黄 + 深炭黑字（11.4:1）不变，变的只是「当字、当线」的那一档。 */
+  --fam-ink-major: var(--fam-major);
+  --fam-ink-minor: var(--fam-minor);
+  --fam-ink-dominant: var(--fam-dominant);
+  --fam-ink-altered: var(--fam-altered);
+  --fam-ink-diminished: var(--fam-diminished);
+  --fam-ink-sus: var(--fam-sus);
+  /* 描边浓度：小面积线条在浅底上要更实，才到得了 3:1 的非文本对比门槛 */
+  --fam-line: 55%;
+
+  /* 进行页环境光：跟随当前激活和弦的族色，由 app.ts 写入 --prog-aura-family */
+  --prog-aura-family: var(--fam-dominant);
+  --prog-aura-alpha: 15%;
+}
+
+/* 族类 → 族色四件套（主色 / 霓虹光晕 / 激活态文字色 / 墨色） */
+.fam-major { --fam: var(--fam-major); --fam-ink: var(--fam-ink-major); --fam-glow: var(--fam-glow-major); --fam-on: var(--fam-on-major); }
+.fam-minor { --fam: var(--fam-minor); --fam-ink: var(--fam-ink-minor); --fam-glow: var(--fam-glow-minor); --fam-on: var(--fam-on-minor); }
+.fam-dominant { --fam: var(--fam-dominant); --fam-ink: var(--fam-ink-dominant); --fam-glow: var(--fam-glow-dominant); --fam-on: var(--fam-on-dominant); }
+.fam-altered { --fam: var(--fam-altered); --fam-ink: var(--fam-ink-altered); --fam-glow: var(--fam-glow-altered); --fam-on: var(--fam-on-altered); }
+.fam-diminished { --fam: var(--fam-diminished); --fam-ink: var(--fam-ink-diminished); --fam-glow: var(--fam-glow-diminished); --fam-on: var(--fam-on-diminished); }
+.fam-sus { --fam: var(--fam-sus); --fam-ink: var(--fam-ink-sus); --fam-glow: var(--fam-glow-sus); --fam-on: var(--fam-on-sus); }
+
+/* 亮模式墨色：不新增任何色值，把上面那六个 hex 各自往文字色里压一档明度——
+   色相、饱和度关系不变，族与族的区分度也不变，只是在浅底上换成深一档的同一色。
+   为什么不直接沿用主色：金黄 #FFC800 对白底只有 1.55:1、对玻璃底 1.43:1，当 13px
+   文字用时等于看不见；鲜绿 1.93、蔚蓝 2.26、炽橙 2.41 同样不合格（AA 正文线 4.5:1）。
+   统一混合比 48%，六族在玻璃底上的实测对比度：金黄 4.60 / 鲜绿 5.64 / 蔚蓝 6.23 /
+   炽橙 6.59 / 莓红 8.31 / 电紫 8.33，全部过线，且彼此仍是一个数量级，没有谁跳出来。
+   深色主题不覆盖，墨色 = 主色，等于只有亮模式吃这一档。 */
+html[data-theme='light'] {
+  --fam-ink-major: color-mix(in srgb, var(--fam-major) 48%, var(--text-primary));
+  --fam-ink-minor: color-mix(in srgb, var(--fam-minor) 48%, var(--text-primary));
+  --fam-ink-dominant: color-mix(in srgb, var(--fam-dominant) 48%, var(--text-primary));
+  --fam-ink-altered: color-mix(in srgb, var(--fam-altered) 48%, var(--text-primary));
+  --fam-ink-diminished: color-mix(in srgb, var(--fam-diminished) 48%, var(--text-primary));
+  --fam-ink-sus: color-mix(in srgb, var(--fam-sus) 48%, var(--text-primary));
+  /* 1px 描边本来就淡，浅底上再打折就只剩个影子，这里提到 78% */
+  --fam-line: 78%;
+}
+
+/* 无族信息时的兜底（置于 .fam-* 之后：同特异性下后定义者胜，避免覆盖族色） */
+.quality-chip:not([class*='fam-']) {
+  --fam: var(--text-secondary);
+  --fam-ink: var(--text-secondary);
+  --fam-on: #fff;
+}
+
+.family-chip:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--fam-ink, var(--fam)) 16%, var(--glass-surface));
+}
+
+.family-chip.on {
+  color: var(--fam-on, #fff);
+  background: var(--fam);
+  border-color: transparent;
+  box-shadow:
+    0 4px 14px var(--fam-glow, color-mix(in srgb, var(--fam) 45%, transparent)),
+    0 0 18px var(--fam-glow, color-mix(in srgb, var(--fam) 45%, transparent));
+}
+
+/* 激活态的族色竖条：深炭黑（--fam-on）与族色底对比的一抹亮线 */
+.family-chip.on::before {
+  background: color-mix(in srgb, var(--fam-on, #fff) 85%, transparent);
+}
+
+/* ③ 品质：继承族色作为边框与选中底，文字用主色保证亮视图可读 */
+.quality-chip {
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--fam-ink, var(--fam)) var(--fam-line), transparent);
+  border-radius: var(--radius-popover-inner);
+  font-size: 11px;
+  color: var(--text-primary);
+  background: var(--glass-surface);
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.quality-chip:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--fam-ink, var(--fam)) 18%, var(--glass-surface));
+}
+
+.quality-chip.on {
+  color: var(--fam-on, #fff);
+  font-weight: 700;
+  border-color: transparent;
+  background: var(--fam);
+  box-shadow: 0 0 12px var(--fam-glow, color-mix(in srgb, var(--fam) 45%, transparent));
+}
+
+/* 系统自动切换的品质：只读展示当前值，不提供任何可点击反馈 */
+.quality-chip:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.quality-chip:disabled:hover {
+  transform: none;
+  background: var(--glass-surface);
+}
+
+.quality-chip:disabled.on {
+  opacity: 0.9;
+}
+
+/* ④ 根音格：紧凑等宽布局 */
+.root-chips {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.root-chip {
+  padding: 4px 0;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+  color: var(--text-secondary);
+  background: var(--glass-surface);
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.root-chip:hover {
+  transform: translateY(-1px);
+  color: var(--text-primary);
+}
+
+.root-chip.on {
+  color: #fff;
+  font-weight: 700;
+  border-color: transparent;
+  background: var(--accent-grad);
+}
+
+.root-chip.readonly {
+  cursor: default;
+}
+
+.root-chip.readonly.on {
+  background: var(--accent-primary);
+}
+
+/* 系统自动推进的根音：仅保留当前进度高亮，禁用点击与悬停反馈 */
+.root-chip:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.root-chip:disabled:hover {
+  transform: none;
+  color: var(--text-secondary);
+}
+
+.root-chip:disabled.on {
+  opacity: 0.9;
+}
+
+/* 和弦切换动效已移到 JS（app.ts playChordSwap，Web Animations）。
+   CSS 动画只能靠切换 class 触发，而 class 在「下一帧」加回来时，
+   中间那帧已经用正常样式画过一遍新内容，随后又从低透明度重放 —— 那就是看得到的闪一下。
+   现在由 JS 在写完内容的同一个任务里 animate()，首帧即起始帧，CSS 不再参与，这里不留规则。 */
+
+.chord-roman {
+  display: inline-block;
+  /* 级数 / 度数标签改为纯主题色文字：去掉胶囊底色与描边，字号再收一档 */
+  font-size: clamp(11px, 1.9vh, 13px);
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--accent-deep);
+}
+
+.prog-dynamics {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  /* 与上方和弦大字留出呼吸空间，力度行不再贴得过紧 */
+  padding-top: 10px;
+  font-size: clamp(10px, 1.7vh, 12px);
+  letter-spacing: 0.4px;
+}
+
+.prog-dynamics.hidden {
+  display: none;
+}
+
+.prog-dynamics .dyn-level {
+  color: var(--accent-primary);
+  font-weight: 700;
+  font-size: 1.1em;
+}
+
+.prog-dynamics .dyn-mood,
+.prog-dynamics .dyn-contour {
+  color: var(--accent-deep);
+  opacity: 0.72;
+}
+
+/* 分隔符只在有内容时出现，避免力度行末尾留下孤立的「·」 */
+.prog-dynamics .dyn-contour:not(:empty)::before {
+  content: '·';
+  margin-right: 8px;
+  opacity: 0.5;
+}
+
+.chord-notes {
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace;
+  font-size: clamp(11px, 2vh, 13.5px);
+  letter-spacing: 1.2px;
+  color: var(--text-secondary);
+}
+
+/* 浮岛辅助信息行：音名与指法合并为单行内联（C3(5) G3(1) · E4(1) B4(3) D5(5)） */
+.note-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace;
+  font-size: clamp(11px, 2vh, 13.5px);
+  letter-spacing: 1px;
+  color: var(--text-secondary);
+}
+
+.note-row .nf-lh {
+  color: var(--accent-lh);
+}
+
+.note-row .nf-rh {
+  color: var(--accent-rh);
+}
+
+/* 单个音符：惩罚态全部转警示黄，判对后恢复左右手原色；颜色与光晕都走柔和过渡。
+   单和弦音名行容器为 .note-row，进行模式为 .hands */
+:is(.note-row, .hands) .nf-note {
+  display: inline-block; /* transform 缩放需要块级盒子 */
+  transition:
+    color 0.42s var(--ease-soft),
+    text-shadow 0.42s var(--ease-soft),
+    opacity 0.32s var(--ease-soft),
+    transform 0.32s var(--ease-spring),
+    filter 0.32s var(--ease-soft);
+}
+
+:is(.note-row, .hands) .nf-lh .nf-note,
+:is(.note-row, .hands) .hand.lh .nf-note {
+  color: var(--accent-lh);
+}
+
+:is(.note-row, .hands) .nf-rh .nf-note,
+:is(.note-row, .hands) .hand.rh .nf-note {
+  color: var(--accent-rh);
+}
+
+#chord-island.penalty-mode :is(.note-row, .hands) .nf-note {
+  color: var(--warn-color, #e8a33d);
+  text-shadow: 0 0 8px color-mix(in srgb, var(--warn-color, #e8a33d) 35%, transparent);
+  /* 未弹对的音强闪烁：明显明暗 + 放大缩小，营造惩罚紧张感；弹对后由 .done 取消 */
+  animation: penaltyNoteBlink 1.15s var(--ease-soft) infinite;
+}
+
+@keyframes penaltyNoteBlink {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  45% {
+    opacity: 0.28;
+    transform: scale(1.18);
+    filter: brightness(1.6);
+  }
+}
+
+/* 下一个要弹的音：更大更快的呼吸，明确指出当前目标 */
+#chord-island.penalty-mode :is(.note-row, .hands) .nf-note.next {
+  animation: penaltyNoteNextPulse 0.85s var(--ease-soft) infinite;
+}
+
+@keyframes penaltyNoteNextPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  45% {
+    opacity: 0.12;
+    transform: scale(1.42);
+    filter: brightness(2.3);
+  }
+}
+
+html[data-theme='dark'] #chord-island.penalty-mode :is(.note-row, .hands) .nf-note {
+  color: #f2b95e;
+  text-shadow: 0 0 8px rgba(242, 185, 94, 0.35);
+}
+
+#chord-island.penalty-mode :is(.note-row, .hands) .nf-lh .nf-note.done,
+#chord-island.penalty-mode :is(.note-row, .hands) .hand.lh .nf-note.done {
+  color: var(--accent-lh);
+  text-shadow: none;
+  animation: none;
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+#chord-island.penalty-mode :is(.note-row, .hands) .nf-rh .nf-note.done,
+#chord-island.penalty-mode :is(.note-row, .hands) .hand.rh .nf-note.done {
+  color: var(--accent-rh);
+  text-shadow: none;
+  animation: none;
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+.note-row .nf-sep {
+  opacity: 0.4;
+}
+
+/* 换把标记：右手把位交界处的 ↷，与音名同色但更淡，悬停说明"这里要换把" */
+.note-row .nf-shift,
+.hands .nf-shift {
+  display: inline-block;
+  margin-right: 3px;
+  font-size: 0.9em;
+  opacity: 0.55;
+  cursor: help;
+}
+
+/* 音域兜底标记：灰色纯文本，悬停说明具体策略，不给浮岛增加纵向噪音 */
+.note-row .nf-fallback {
+  display: inline;
+  margin-left: 8px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+/* 指法编号：更小字号 + 次级不透明度，避免与音名抢读 */
+.note-row b,
+.hand b {
+  font-size: 0.76em;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+/* 手型变换：排列类型胶囊（琥珀色，与度数胶囊青色区分） */
+.variant-badge {
+  display: inline-block;
+  padding: 3px 14px;
+  border-radius: 999px;
+  font-size: clamp(12px, 2.2vh, 15px);
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: #e8a33d;
+  background: color-mix(in srgb, #e8a33d 14%, transparent);
+  border: 1px solid color-mix(in srgb, #e8a33d 40%, transparent);
+}
+
+.variant-badge.hidden {
+  display: none;
+}
+
+/* 扫型进度点：●●○○○（复用节拍点视觉语言） */
+.variant-dots {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+
+.variant-dots.hidden {
+  display: none;
+}
+
+.v-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #e8a33d 25%, transparent);
+  border: 1px solid color-mix(in srgb, #e8a33d 55%, transparent);
+  /* 液滴弹跳：扫型进度点带弹性缩放 */
+  transition:
+    transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.v-dot.on {
+  background: #e8a33d;
+  transform: scale(1.25);
+  box-shadow: 0 0 8px color-mix(in srgb, #e8a33d 60%, transparent);
+}
+
+/* 手型迁移提示：最小移动键数（弱化灰字） */
+.move-hint {
+  font-size: clamp(10.5px, 1.8vh, 12.5px);
+  color: var(--text-secondary);
+  opacity: 0.8;
+  letter-spacing: 0.3px;
+}
+
+.move-hint.hidden {
+  display: none;
+}
+
+/* 手型切换残影：旧手型的目标键快速灰化渐隐 */
+.key.fade-out {
+  transition: filter 0.25s ease, opacity 0.25s ease;
+  filter: grayscale(1);
+  opacity: 0.35;
+}
+
+/* 首屏收敛：仅收起计时阶段条；策略 / 节拍 / BPM 完整控制常驻显示 */
+body.focus-onboarding .phase-block { display: none; }
+
+/* 首屏上手引导：显式激活主行动 + 无键盘降级路径 */
+.starter-guide {
+  /* 绝对定位到主卡片底部（#chord-island 为定位祖先）：
+     引导的显隐不参与「整块信息纵向居中」的高度计算。此前它在流内、靠 height:0 收起，
+     激活音频（往往就是第一次按键）时整块信息会跟着下沉约 28px，表现为和弦字母往下跳。 */
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 6px;
+  z-index: 3;
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  margin: 0; flex-wrap: wrap;
+  transition: opacity 0.35s var(--ease-soft), transform 0.35s var(--ease-spring);
+}
+.starter-guide.hidden { opacity: 0; transform: translateY(-6px); pointer-events: none; }
+.starter-guide .starter-tip {
+  font-size: clamp(10px, 1.5vh, 12px); color: var(--text-secondary); opacity: 0.72;
+}
+
+.mode-hint {
+  font-size: clamp(10px, 1.8vh, 12.5px);
+  color: var(--text-secondary);
+  opacity: 0.75;
+  letter-spacing: 0.3px;
+  padding: 0;
+  background: transparent;
+  border-radius: var(--radius-ctl);
+  /* 常态 ↔ 惩罚态的字号/内边距/底色平滑变形，位移带回弹 */
+  transition:
+    font-size 0.42s var(--ease-spring),
+    color 0.32s var(--ease-soft),
+    opacity 0.32s var(--ease-soft),
+    letter-spacing 0.42s var(--ease-spring),
+    padding 0.42s var(--ease-spring),
+    border-radius 0.42s var(--ease-spring),
+    background-color 0.42s var(--ease-soft),
+    transform 0.42s var(--ease-spring);
+}
+
+/* 惩罚态警示标题：常驻主卡片首行；高度/位移/透明度过渡，显隐与尺寸变化不再硬切 */
+.penalty-banner {
+  display: block;
+  flex: 0 0 auto;
+  align-self: center;
+  box-sizing: border-box;
+  height: 0;
+  padding: 0 20px;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-10px) scale(0.88);
+  border: 0 solid rgba(255, 196, 60, 0.8);
+  border-radius: 999px;
+  white-space: nowrap;
+  pointer-events: none;
+  font-size: clamp(15px, 2.6vh, 21px);
+  font-weight: 800;
+  letter-spacing: 3px;
+  color: #ffd75e;
+  background: rgba(66, 38, 0, 0.78);
+  box-shadow:
+    0 0 28px rgba(255, 173, 32, 0.5),
+    inset 0 0 14px rgba(255, 190, 50, 0.22);
+  text-shadow: 0 0 16px rgba(255, 194, 54, 0.85);
+  transition:
+    height 0.44s var(--ease-spring),
+    padding 0.44s var(--ease-spring),
+    opacity 0.28s var(--ease-soft),
+    transform 0.44s var(--ease-spring),
+    border-width 0.3s var(--ease-soft),
+    box-shadow 0.44s var(--ease-soft);
+}
+
+.penalty-banner::before {
+  content: '⚠ ';
+}
+
+.penalty-banner::after {
+  content: ' ⚠';
+}
+
+#chord-island.penalty-mode .penalty-banner {
+  height: 42px;
+  padding: 6px 20px;
+  border-width: 1px;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  animation: penaltyBannerBreath 1.4s ease-in-out 0.44s infinite;
+}
+
+@keyframes penaltyBannerBreath {
+  0%,
+  100% {
+    text-shadow: 0 0 16px rgba(255, 194, 54, 0.85);
+    box-shadow:
+      0 0 28px rgba(255, 173, 32, 0.5),
+      inset 0 0 14px rgba(255, 190, 50, 0.22);
+  }
+  50% {
+    text-shadow: 0 0 26px rgba(255, 194, 54, 1);
+    box-shadow:
+      0 0 40px rgba(255, 173, 32, 0.62),
+      inset 0 0 20px rgba(255, 190, 50, 0.32);
+  }
+}
+
+/* 分解练习惩罚提示：琥珀警示色 + ⚠ 前缀 + 呼吸脉冲，与常态灰字提示明确区分 */
+.mode-hint.hint-penalty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: clamp(13px, 2.3vh, 16px);
+  font-weight: 800;
+  color: var(--warn-color, #e8a33d);
+  opacity: 1;
+  letter-spacing: 0.6px;
+  padding: 6px 16px;
+  border-radius: var(--radius-ctl);
+  background: color-mix(in srgb, #e8a33d 20%, transparent);
+  /* 出现动画（弹性上浮）与呼吸脉冲串联：先入场再持续呼吸 */
+  animation:
+    penaltyIn 0.42s var(--ease-spring),
+    penaltyBreath 1.6s ease-in-out 0.42s infinite;
+}
+
+/* 惩罚内容更新（进度推进 / 换行重排）：位移与亮度回弹，呼吸由另一动画持续负责 */
+.mode-hint.hint-penalty.hint-flash {
+  animation:
+    hintFlash 0.38s var(--ease-spring),
+    penaltyBreath 1.6s ease-in-out 0.38s infinite;
+}
+
+@keyframes hintFlash {
+  from {
+    transform: translateY(2px) scale(0.97);
+    filter: brightness(1.35);
+  }
+  to {
+    transform: translateY(0) scale(1);
+    filter: none;
+  }
+}
+
+/* 一轮循环完成：挂在 stage（不裁切的定位上下文）、浮在卡片顶部，纯文字 + 主题色光晕。
+   inset-inline + margin auto 负责水平居中，transform 留给入场动画，二者不冲突。 */
+.cycle-complete {
+  position: absolute;
+  top: 14px;
+  inset-inline: 14px;
+  width: fit-content;
+  margin-inline: auto;
+  z-index: 24;
+  pointer-events: none;
+  max-width: calc(100% - 36px);
+  text-align: center;
+  font-size: clamp(12px, 1.9vh, 15px);
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: var(--accent-primary);
+  text-shadow:
+    0 0 10px color-mix(in srgb, var(--accent-primary) 72%, transparent),
+    0 0 24px color-mix(in srgb, var(--accent-primary) 38%, transparent);
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent-primary) 35%, transparent));
+}
+
+.cycle-complete.cycle-flash {
+  animation:
+    cycleCompleteIn 0.68s var(--ease-spring) both,
+    cycleCompleteBreath 2.2s ease-in-out 0.68s infinite;
+}
+
+/* 退场：淡出 + 轻微回弹收起，动画结束后由 JS 加 hidden 真正移出布局 */
+.cycle-complete.cycle-out {
+  animation: cycleCompleteOut 0.46s var(--ease-spring) both;
+  pointer-events: none;
+}
+
+@keyframes cycleCompleteIn {
+  0% { opacity: 0; transform: translateY(6px) scale(0.94); }
+  55% { opacity: 1; transform: translateY(-2px) scale(1.035); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes cycleCompleteOut {
+  0% { opacity: 1; transform: none; }
+  35% { opacity: 1; transform: translateY(1px) scale(1.02); }
+  100% { opacity: 0; transform: translateY(-7px) scale(0.94); }
+}
+
+@keyframes cycleCompleteBreath {
+  0%, 100% { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent-primary) 24%, transparent)); }
+  50% { filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent-primary) 52%, transparent)); }
+}
+
+/* 惩罚解除：警示样式沿同一曲线淡出下沉，320ms 后恢复常态提示 */
+.mode-hint.hint-penalty.hint-out {
+  animation: none;
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+  transition:
+    opacity 0.32s var(--ease-soft),
+    transform 0.32s var(--ease-spring),
+    font-size 0.32s var(--ease-spring),
+    padding 0.32s var(--ease-spring);
+}
+
+@keyframes penaltyIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+html[data-theme='dark'] .mode-hint.hint-penalty {
+  color: #f2b95e;
+  background: color-mix(in srgb, #f2b95e 10%, transparent);
+}
+
+.mode-hint.hint-penalty::before {
+  content: '⚠';
+  font-size: 1.15em;
+  line-height: 1;
+}
+
+/* 正确遍数：主题色文字强调，保持与正文同一行且不用胶囊 */
+.mode-hint.hint-penalty .penalty-count {
+  color: var(--accent-primary);
+  font-weight: 800;
+  transition: color 0.32s var(--ease-soft);
+}
+
+@keyframes penaltyBreath {
+  0%,
+  100% {
+    opacity: 1;
+    text-shadow: none;
+  }
+  50% {
+    opacity: 0.72;
+    text-shadow: 0 0 10px color-mix(in srgb, #e8a33d 45%, transparent);
+  }
+}
+
+.chord-symbol {
+  text-align: center;
+  /* 补偿 letter-spacing 在末字符后产生的尾部空隙，保证视觉上真正居中 */
+  padding-left: 2px;
+  transition: color 0.3s ease, text-shadow 0.3s ease,
+    transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* 按压呼吸感：按住琴键时和弦文字轻微收缩，松开借回弹曲线恢复，与力度反馈一致 */
+/* 按压压感随力度差异化：--press-amount 0.35~1.0（重击辉光更亮）。
+   只改亮度与辉光，不再 scale：缩放围绕盒子中心重算字形位置（62px 字号下字顶实测
+   下沉 2~4px，回弹曲线还会过冲），在单和弦视图里会被读成「字母跟着琴键跳动」。 */
+.chord-symbol.pressing {
+  filter: brightness(calc(1 + 0.14 * (var(--press-amount, 0.7) - 0.35)));
+}
+
+/* 弹奏判定三态：和弦代号文字颜色即时反馈。
+   辉光写进 --judge-glow 变量，供下方 .pressing 叠加族色辉光时一并读取。 */
+.chord-symbol.state-ok {
+  color: var(--accent-active);
+  --judge-glow: 0 0 22px color-mix(in srgb, var(--accent-active) 50%, transparent);
+  text-shadow: var(--judge-glow);
+}
+
+/* 部分正确：主题色随命中进度提亮，alpha 从 0.35 趋近 1（不再用琥珀黄） */
+.chord-symbol.state-partial {
+  --theme-alpha: 35%;
+  --theme-glow-alpha: 16%;
+  --theme-glow-size: 14px;
+  color: color-mix(in srgb, var(--accent-primary) var(--theme-alpha), transparent);
+  --judge-glow: 0 0 var(--theme-glow-size)
+    color-mix(in srgb, var(--accent-primary) var(--theme-glow-alpha), transparent);
+  text-shadow: var(--judge-glow);
+}
+
+.chord-symbol.state-wrong {
+  color: var(--accent-error);
+  --judge-glow: 0 0 18px color-mix(in srgb, var(--accent-error) 40%, transparent);
+  text-shadow: var(--judge-glow);
+}
+
+/* 按住态放在判定态之后：族色辉光与判定辉光叠加，而不是被 state-* 覆盖。
+   松手后 .pressing 移除，只剩判定辉光；两者都没有时回落常态淡青光。 */
+.chord-symbol.pressing {
+  text-shadow:
+    0 0 calc(34px * var(--press-amount, 0.7))
+      color-mix(in srgb, var(--press-fam, var(--accent-primary)) 45%, transparent),
+    var(--judge-glow, 0 0 0 transparent);
+}
+.blind-hint {
+  font-size: 13px;
+  color: var(--accent-lh);
+  font-weight: 600;
+}
+
+/* 浮岛指法参考行：左手/右手指号 + 换把提示（弱化小字） */
+/* 启动音乐跳过提示：轻柔呼吸引导，不抢主视觉 */
+.jingle-skip-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  opacity: 0.85;
+  letter-spacing: 0.3px;
+  animation: skipHintBreath 1.6s ease-in-out infinite;
+}
+
+@keyframes skipHintBreath {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 目标琴键指法徽章：音名旁的小号圆徽章，随声部着色 */
+.finger-badge {
+  position: absolute;
+  right: 5px;
+  bottom: 6px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: 'Avenir Next', 'Avenir', 'Segoe UI Variable Text', 'Segoe UI', 'Candara', 'Myriad Pro', 'PingFang SC', 'Noto Sans SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.key.white .finger-badge {
+  background: color-mix(in srgb, var(--key-black-bg) 8%, transparent);
+}
+
+.key.t-lh .finger-badge {
+  color: var(--accent-lh);
+  box-shadow: inset 0 0 0 1.5px var(--accent-lh);
+}
+
+.key.t-rh .finger-badge {
+  color: var(--accent-rh);
+  box-shadow: inset 0 0 0 1.5px var(--accent-rh);
+}
+
+.key.black .finger-badge {
+  right: 3px;
+  bottom: 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* 换把把位的起始音：实心填充，一眼区分"这里手要整体上移"与普通指号 */
+.key.t-rh .finger-badge.shift {
+  background: var(--accent-rh);
+  color: var(--key-black-bg, #10131a);
+}
+
+/* 单和弦达成反馈面板：固定在主卡片最下方，不随信息行变化移动 */
+.iso-feedback {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 10px;
+  z-index: 5;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  /* 无胶囊外框：弹对态由整张主卡片的翠绿光晕承载，反馈行只留文字与按钮 */
+  padding: 8px 20px;
+  animation: feedbackIn 0.35s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes feedbackIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.streak-text {
+  display: inline-block; /* 供按压跳动的 transform 使用 */
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-active);
+  text-shadow: 0 0 12px color-mix(in srgb, var(--accent-active) 45%, transparent);
+  /* 随琴键按下/松开联动的按压呼吸：按下放大、松开带过冲回弹 */
+  transform: scale(calc(1 + var(--streak-bounce, 0)));
+  transition: transform 0.16s cubic-bezier(0.34, 1.8, 0.64, 1);
+}
+
+.streak-text b {
+  font-size: 16px;
+}
+
+/* 超额巩固（超过连对目标后继续按对）：深绿色标识 */
+.streak-text.streak-bonus {
+  color: var(--accent-deep);
+}
+
+.streak-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* ---------- 和弦带（横向轮播） ----------
+   一条真实的和弦带横向排布，窗口正好三格：「上一个 / 当前 / 下一个」。
+   切换时整条带子 translate 一格 —— 位移真实发生，不再依赖淡入淡出，
+   所以既不会出现「先满不透明再被拉回去」的闪，也不会因重画顺序露出半张内容。
+   宽屏的余量在横轴：横排后邻格整格可见，字不用缩小到看不见，
+   纵向也不再被一条竖着的窗口吃掉 150px。格宽由 --tape-cell 锁定。 */
+.prog-tape {
+  /* 横向轮播：一屏三格（上一个 / 当前 / 下一个）。
+     宽屏的余量在横轴，纵向留给和弦大字与力度行，所以这里不再吃竖向空间。 */
+  --tape-cell: clamp(196px, 21vw, 272px);
+  --tape-h: 92px;
+  /* 当前格文字光晕的外扩半径：绘制盒上下各留这么多空间，
+     再用负外边距收回，光晕不会被 overflow: hidden 在上边缘切出一刀，
+     同时不增加纵向布局高度。 */
+  --tape-glow-room: 72px;
+  position: relative;
+  /* 定死高度，不参与浮岛的竖向压缩：被压扁会切掉当前格的字 */
+  flex: none;
+  /* 宽度必须由格宽算出，不能写 100%：父级是收缩容器，反着算会得到 0 */
+  width: calc(var(--tape-cell) * 3);
+  box-sizing: border-box;
+  height: calc(var(--tape-h) + var(--tape-glow-room) * 2);
+  padding-block: var(--tape-glow-room);
+  margin-block: calc(var(--tape-glow-room) * -1);
+  overflow: hidden;
+  /* 静态渐隐遮罩：进出带子的格子自然融化在窗口边缘。
+     用 mask 而非 filter，避免给玻璃容器造新的 backdrop root。
+     横向只收最外 8%：三格整格可见，邻格的字不会被裁。 */
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 8%, #000 92%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 8%, #000 92%, transparent 100%);
+}
+
+.prog-tape-track {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  height: 100%;
+  /* 位移由 JS 逐次写入，带 easing；不改布局属性 */
+  transform: translate3d(0, 0, 0);
+}
+
+.tape-row {
+  /* 当前格的淡底窗是本行的 ::before，必须给行自身一个定位上下文 */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: none;
+  width: var(--tape-cell);
+  height: 100%;
+  transition: opacity 220ms var(--ease-soft);
+  /* 邻格是入口：指针给出可点暗示，点一下直接跳到那只和弦 */
+  cursor: pointer;
+}
+
+.tape-row:hover .tape-symbol {
+  color: var(--text-primary);
+}
+
+.tape-row[data-state="current"] {
+  cursor: default;
+}
+
+/* 信息层：当前格给全量（级数 + 大字），邻行只留级数与缩小字母 —— 层次来自信息量与字号 */
+.tape-row .tape-roman {
+  font-size: clamp(10px, 1.7vh, 12px);
+  letter-spacing: 0.6px;
+  opacity: 0.7;
+}
+
+.tape-row .tape-symbol {
+  /* 设计字号与「格宽能容纳的字号」取小：--sym-fit 由 fitTapeSymbols 量出来，
+     11 个字符的 Ebmaj7(#11) 会自动降一档，不会顶出格子 */
+  font-size: min(clamp(22px, 4.4vh, 32px), var(--sym-fit, 32px));
+  line-height: 1.1;
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+
+.tape-row[data-state="current"] .tape-symbol {
+  font-size: min(clamp(34px, 7vh, 56px), var(--sym-fit, 56px));
+}
+
+.tape-row[data-state="current"] .tape-roman {
+  opacity: 1;
+}
+
+/* 当前格是「正在弹的那一只」：光是字自己发出来的，所以光晕贴着字形走。
+   一块垫在字后面的椭圆辉光只会读成一只悬空的光盘——形状和字没有关系；
+   text-shadow 跟着笔画描边，七个字母就是七段笔画各自在发亮，
+   边缘也不再有一个人造轮廓。三层由近到远：贴笔画的高亮、中距离的色雾、远处融进背景的一层。
+   主次不该只靠字号——字号只差一档时，远近读数是一样的。 */
+.tape-row .tape-symbol {
+  transition: color 260ms var(--ease-soft), text-shadow 260ms var(--ease-soft);
+}
+
+.tape-row[data-state="current"] .tape-symbol {
+  text-shadow:
+    0 0 12px color-mix(in srgb, var(--fam, var(--accent-primary)) 42%, transparent),
+    0 0 30px color-mix(in srgb, var(--fam, var(--accent-primary)) 26%, transparent),
+    0 0 62px color-mix(in srgb, var(--fam, var(--accent-primary)) 14%, transparent);
+}
+
+.tape-row[data-state="current"] .tape-roman {
+  text-shadow: 0 0 10px color-mix(in srgb, var(--fam-ink, var(--accent-primary)) 40%, transparent);
+}
+
+/* 浅底上的彩色光晕会糊成一团脏影：字本身已经很深，不需要再靠光托，
+   把三层压到「刚好看得出色相」的程度。 */
+html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
+  text-shadow:
+    0 0 10px color-mix(in srgb, var(--fam, var(--accent-primary)) 26%, transparent),
+    0 0 26px color-mix(in srgb, var(--fam, var(--accent-primary)) 14%, transparent),
+    0 0 50px color-mix(in srgb, var(--fam, var(--accent-primary)) 7%, transparent);
+}
+
+.tape-row[data-state="current"] .tape-roman {
+  color: var(--fam-ink, var(--accent-primary));
+  opacity: 1;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+}
+
+.tape-row[data-state="current"] .tape-symbol {
+  color: var(--text-primary);
+}
+
+/* 邻格是「上一个 / 下一个和弦」的常驻位置：横排后三格整格可见，
+   字不再被裁，所以只做降亮度与小一号，不缩结构、不贴边。 */
+.tape-row[data-state="near"] {
+  opacity: 0.5;
+}
+
+.tape-row[data-state="near"] .tape-symbol {
+  color: var(--text-secondary);
+}
+
+.tape-row[data-state="near"] .tape-roman {
+  opacity: 0.55;
+}
+
+.tape-row[data-state="near"] .tape-symbol {
+  font-size: min(clamp(18px, 3.2vh, 24px), var(--sym-fit, 24px));
+}
+
+.tape-row[data-state="far"] {
+  opacity: 0.14;
+}
+
+.tape-row[data-state="current"] {
+  opacity: 1;
+}
+
+/* 落位微亮：带子停住后当前格轻轻定住，制造「咔」一下的到位感。
+   延时与滚动时长对齐，滚动途中它还是邻行的暗，不会抢动感。 */
+.tape-row[data-state="current"] .tape-symbol {
+  animation: tapeLand 320ms var(--ease-soft) 230ms backwards;
+}
+
+@keyframes tapeLand {
+  from {
+    opacity: 0.55;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 级数比大字早 30ms 定住：同一格里也有先后，视线先抓到「这是哪一级」再落到和弦名 */
+.tape-row[data-state="current"] .tape-roman {
+  animation: tapeRomanLand 240ms var(--ease-soft) 200ms backwards;
+}
+
+@keyframes tapeRomanLand {
+  from {
+    opacity: 0.35;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 命中空档期的切换预告：下一格提前点亮（文字辉光，不改尺寸不推布局） */
+.tape-row.is-advancing .tape-symbol {
+  color: var(--accent-active);
+  animation: tapeNextBreath 1.8s var(--ease-soft) infinite;
+}
+
+.tape-row.is-advancing .tape-roman {
+  color: var(--accent-active);
+  opacity: 0.9;
+}
+
+@keyframes tapeNextBreath {
+  0%,
+  100% {
+    text-shadow: 0 0 8px color-mix(in srgb, var(--accent-active) 24%, transparent);
+  }
+  50% {
+    text-shadow: 0 0 18px color-mix(in srgb, var(--accent-active) 50%, transparent);
+  }
+}
+
+/* 常驻信息层：带子说「走到哪」，这一层说「怎么弹」，切换时它不动，只换字 */
+.prog-detail {
+  display: flex;
+  /* 力度与音名并成一行：这两件事都是「这只和弦怎么弹」，分成两行只是白占高度 */
+  align-items: baseline;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tape-row[data-state="current"] .tape-symbol,
+  .tape-row[data-state="current"] .tape-roman,
+  .tape-row.is-advancing .tape-symbol {
+    animation: none;
+  }
+  .prog-tape-track {
+    transition: none !important;
+  }
+}
+
+.next-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  letter-spacing: 2px;
+}
+
+.hands {
+  display: flex;
+  gap: 14px;
+}
+
+.hand {
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 3px 10px;
+}
+
+.hand.lh {
+  color: var(--accent-lh);
+  background: color-mix(in srgb, var(--accent-lh) 14%, transparent);
+}
+
+.hand.rh {
+  color: var(--accent-rh);
+  background: color-mix(in srgb, var(--accent-rh) 14%, transparent);
+}
+
+#chips:not(.hidden) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+
+.chip {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  /* 实心小片：与其它控件统一，避免半透明"空心"观感 */
+  background: var(--menu-surface);
+  border: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.25s ease;
+  /* 胶囊承载「级数 + 情感色」，字母交给上方大字，避免同一信息显示两次 */
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  min-width: 30px;
+  text-align: center;
+  /* 族色竖条用绝对定位，胶囊自身作为定位上下文 */
+  position: relative;
+}
+
+/* 情感色标识：胶囊左侧一道竖色条，用颜色区分和弦族而不占用文字通道 */
+.chip.fam-major,
+.chip.fam-minor,
+.chip.fam-dominant,
+.chip.fam-altered,
+.chip.fam-diminished,
+.chip.fam-sus {
+  position: relative;
+  padding-left: 12px;
+}
+
+.chip.fam-major::before,
+.chip.fam-minor::before,
+.chip.fam-dominant::before,
+.chip.fam-altered::before,
+.chip.fam-diminished::before,
+.chip.fam-sus::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--fam-ink, var(--fam));
+  transform: translateY(-50%);
+}
+
+/* 当前和弦用该和弦所属色彩族的颜色高亮：族色来自 buildChips() 写入的 .fam-*，
+   没有族信息时回落主题色。激活态文字色用 --fam-on：金黄与鲜绿这类高明度族色
+   改用深炭黑 #18181B，其余族用纯白，避免浅底白字发虚。 */
+.chip.current {
+  position: relative;
+  z-index: 1;
+  background: var(--fam, var(--accent-primary));
+  color: var(--fam-on, #fff);
+  font-weight: 700;
+  /* 霓虹双层光晕：半径必须小于 #chips 容器的光晕留白（见下方 padding），
+     否则滚动容器按 padding box 裁切，光晕会被削平、顶到容器边界 */
+  box-shadow:
+    0 0 10px var(--fam-glow, color-mix(in srgb, var(--fam, var(--accent-primary)) 60%, transparent)),
+    0 0 20px color-mix(in srgb, var(--fam, var(--accent-primary)) 32%, transparent);
+  /* 液滴鼓包：当前和弦像一滴被吸起的颜料 */
+  transform: scale(1.06);
+  /* 选中态整片已是族色底，左侧色条会融进背景——改用半透明白条保留层次 */
+  padding-left: 12px;
+}
+
+/* 选中态的色条：与族色底对比的一抹亮线 */
+.chip.current::before {
+  background: color-mix(in srgb, var(--fam-on, #fff) 70%, transparent);
+}
+
+/* 悬停：抬起一点并透出族色，暗示可点可跳转 */
+.chip:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--fam-ink, var(--fam, var(--accent-primary))) 16%, var(--menu-surface));
+  border-color: color-mix(in srgb, var(--fam-ink, var(--fam, var(--accent-primary))) 40%, var(--glass-border));
+}
+
+.chip.done {
+  opacity: 0.55;
+}
+
+/* 轮盘下方的说明文字统一单行：移调提示 + 练习提示并排 */
+.prog-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  white-space: nowrap;
+}
+
+/* 移调态：轮盘显示移调后的真实和弦，用低噪声白色光晕标记当前发声单元 */
+.chips-shift-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  letter-spacing: 0.2px;
+}
+
+.chips-shift-note::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.75);
+}
+
+.chip.transposed.current {
+  border-color: #fff;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, #fff 38%, transparent),
+    0 0 18px color-mix(in srgb, #fff 55%, transparent);
+}
+
+/* 移调态的标记点：用 ::after，避开 ::before（族色竖条已占用） */
+.chip.transposed.current::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 7px rgba(255, 255, 255, 0.9);
+}
+
+.island-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* 节拍对齐中：白色呼吸点 + 低噪声文字，等待期间不打断演示视觉 */
+.metro-align-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+  color: var(--text-secondary);
+  animation: alignBreath 0.9s ease-in-out infinite;
+}
+
+.metro-align-hint::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+}
+
+@keyframes alignBreath {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metro-align-hint { animation: none; opacity: 0.85; }
+}
+
+/* 演示循环次数：固定显示 loop，数字本身即时可编辑 */
+.preview-loop {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: text;
+  user-select: none;
+}
+
+.preview-loop-word {
+  color: var(--muted);
+}
+
+.preview-loop-input {
+  width: 1ch;
+  min-width: 1ch;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dashed transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  outline: none;
+  cursor: text;
+  transition: width 0.15s var(--liquid-ease),
+    background var(--liquid-dur) var(--liquid-ease),
+    border-color var(--liquid-dur) var(--liquid-ease);
+}
+
+.preview-loop-input:hover,
+.preview-loop-input:focus {
+  border-bottom-color: var(--border-strong);
+  background: var(--accent-soft);
+}
+
+.preview-loop-input:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* 色彩族提示：卡片右上角纯文本，颜色由 showFamilyHint() 按和弦所属族注入 --fam-hint；
+   未注入时回落主题色。文字与辉光同色，强化"品质 → 色彩族"的视觉语义。 */
+.family-hint {
+  position: absolute;
+  top: 14px;
+  right: 20px;
+  z-index: 3;
+  color: var(--fam-hint, var(--accent-primary));
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  pointer-events: none;
+  white-space: nowrap;
+  text-shadow: 0 0 12px color-mix(in srgb, var(--fam-hint, var(--accent-primary)) 35%, transparent);
+}
+
+.family-hint.hidden {
+  display: none;
+}
+
+.family-hint.family-hint-in {
+  animation: familyHintIn 0.38s var(--ease-soft) forwards;
+}
+
+.family-hint.family-hint-out {
+  animation: familyHintOut 0.4s ease forwards;
+}
+
+@keyframes familyHintIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes familyHintOut {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* 「猜」提示胶囊：浮层贴浮岛底部居中，内联形态占卷帘下方同一行。
+   两种位置共用一套外观——轻玻璃底 + 低对比细边框；
+   用柔和模糊保证文字可读，同时让背景透出来，不形成过实的色块。 */
+.arpeggio-guess {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, 92%);
+  padding: 8px 12px 8px 16px;
+  border-radius: 16px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  letter-spacing: 0.2px;
+  flex-wrap: wrap;
+  justify-content: center;
+  background: color-mix(in srgb, var(--pod-solid) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  box-shadow: none;
+  pointer-events: auto;
+}
+
+.arpeggio-guess.ag-in {
+  animation: arpeggioGuessIn 0.4s var(--ease-spring) forwards;
+}
+
+/* 去进行的提示：抬高到底部「连对 N 次自动切换」反馈行之上，两者都完整可见 */
+.arpeggio-guess.ag-raised {
+  bottom: 64px;
+}
+
+.arpeggio-guess.hidden {
+  display: none;
+}
+
+/* 内联形态（自由弹奏）：仍占卷帘下方那一行，不浮在键盘上沿；
+   外观与浮层共用同一套胶囊样式，进出只做纵向 8px 位移。
+   自由面板本身在浮岛中居中、浮岛在窗口中居中，因此槽位与卷帘同宽即可落在窗口中轴线上 */
+.free-guess-slot {
+  position: relative;
+  width: 640px;
+  max-width: 100%;
+  min-height: 52px;
+  display: grid;
+  justify-items: center;
+  align-items: center;
+}
+
+/* 两层占同一个网格单元：常驻说明淡出时不再以隐形文本挤占横向空间 */
+.free-guess-default,
+.free-guess-slot .arpeggio-guess.ag-inline {
+  grid-area: 1 / 1;
+}
+
+/* 常驻说明：与 mode-hint 同一级字号与颜色；猜提示（含淡出过程）在场时让位 */
+.free-guess-default {
+  width: 100%;
+  font-size: clamp(10px, 1.8vh, 12.5px);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  opacity: 0.75;
+  letter-spacing: 0.3px;
+  transition: opacity 160ms ease;
+}
+
+.free-guess-slot:has(.arpeggio-guess:not(.hidden)) .free-guess-default {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.arpeggio-guess.ag-inline {
+  /* 只改定位与宽度；胶囊底色、圆角、边框、按钮都继承 .arpeggio-guess。
+     left 必须归 auto：基础规则的 left:50% 在 relative 下会再向右平移半个容器宽度 */
+  position: relative;
+  left: auto;
+  transform: none;
+  z-index: auto;
+  /* 与钢琴卷帘同宽的确定宽度：wrap + 100% 进度线在 shrink-to-fit 容器里会循环解析，
+     表现为文字/按钮间距被拉开、进度线只占中间一截 */
+  width: 640px;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 10px;
+  row-gap: 8px;
+  /* 自由弹奏的「猜」是读字的地方，比浮层形态大一档：常规窗口 15px，矮窗口自动收小 */
+  font-size: clamp(12.5px, 2.1vh, 15px);
+  line-height: 1.55;
+  letter-spacing: 0.25px;
+}
+
+/* 内联形态的按钮跟着正文同档放大，关闭 × 与进度线沿用同一套尺寸 */
+.arpeggio-guess.ag-inline .ag-btn {
+  font-size: 1em;
+}
+
+/* 内联形态只承载自由弹奏提示，第三段说明（去进行时用）恒为空，不占 flex gap */
+.arpeggio-guess.ag-inline .ag-sub:empty {
+  display: none;
+}
+
+/* 消退进度线：两种形态共用同一个元素和同一套「走完就收」语义，
+   统一贴在胶囊底边内侧当倒计时下划线，不占内部按钮的位置 */
+.ag-progress {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  /* 收在边框内侧，避免视觉上像与胶囊脱节 */
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-primary);
+  opacity: 0.55;
+  transform-origin: left center;
+  transform: scaleX(1);
+  pointer-events: none;
+}
+
+.arpeggio-guess.ag-inline .ag-progress {
+  left: 16px;
+  right: 16px;
+  opacity: 0.7;
+}
+
+.ag-progress.ag-run {
+  animation: agDrain var(--ag-dur, 3000ms) linear both;
+}
+
+/* 悬停暂停：进度条与隐藏计时一起冻结，移开从冻结点续走 */
+.arpeggio-guess.ag-pause .ag-progress {
+  animation-play-state: paused;
+}
+
+@keyframes agDrain {
+  from {
+    transform: scaleX(var(--ag-from, 1));
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.arpeggio-guess.ag-inline.ag-in {
+  animation: agInlineIn 0.4s var(--ease-spring) forwards;
+}
+
+.arpeggio-guess.ag-inline.ag-out {
+  animation: agInlineOut 0.36s ease forwards;
+}
+
+@keyframes agInlineIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes agInlineOut {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.arpeggio-guess.ag-out {
+  animation: arpeggioGuessOut 0.36s ease forwards;
+}
+
+.ag-text {
+  opacity: 1;
+}
+
+.ag-sub {
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+/* 关闭入口：平时半透明小 ×，hover 才泛起一点底色，不与主按钮争视觉 */
+.ag-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 -4px 0 2px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.55;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    opacity 0.18s ease,
+    background 0.18s ease;
+}
+
+.ag-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+}
+
+/* 「猜」提示主按钮：与胶囊同色系的小胶囊按钮，无边框无阴影。
+   只作用于 .ag-btn，避免误伤单和弦反馈行的 #iso-next-btn。 */
+.arpeggio-guess .ag-btn {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  color: var(--accent-primary);
+  box-shadow: none;
+  font: inherit;
+  font-size: 0.92em;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.arpeggio-guess .ag-btn:hover {
+  background: color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  color: var(--accent-primary);
+  filter: none;
+  box-shadow: none;
+}
+
+/* 琴键触发计时：数字轻闪两下，低噪但可感知 */
+@keyframes timerFlash {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+#timer-display {
+  font-variant-numeric: tabular-nums;
+}
+
+#timer-display.timer-flash {
+  animation: timerFlash 0.32s ease-in-out 2;
+}
+
+#timer-trigger.auto-paused #timer-display {
+  color: var(--text-secondary);
+  opacity: 0.65;
+}
+
+/* 报告模态窗顶部：本轮正确率；perfect 变体给全对一轮的绿色鼓励卡 */
+.session-summary {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+}
+
+.session-summary.perfect {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 16px 18px;
+  color: var(--accent-active);
+  background: color-mix(in srgb, var(--accent-active) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-active) 32%, transparent);
+}
+
+.session-summary.hidden {
+  display: none;
+}
+
+@keyframes arpeggioGuessIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes arpeggioGuessOut {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arpeggio-guess,
+  .arpeggio-guess.ag-in,
+  .arpeggio-guess.ag-out {
+    animation: none;
+  }
+}
+
+/* 演示中的当前轮次：字体大小与字重对齐旁边的 .btn 按钮 */
+.preview-loop-progress {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.preview-loop-progress.hidden {
+  display: none;
+}
+
+#beat-dots:not(.hidden) {
+  display: flex;
+  gap: 8px;
+}
+
+.beat-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--chip-bg);
+  /* 液滴弹跳：弹性曲线让节拍点像水珠被弹起 */
+  transition:
+    transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background 0.2s ease,
+    box-shadow 0.25s ease,
+    opacity 0.2s ease;
+}
+
+.beat-dot.on {
+  background: var(--metro-accent);
+  box-shadow: 0 0 12px var(--metro-accent);
+  transform: scale(1.3);
+}
+
+/* 第四拍（4/4 的最后一拍 / 6/8 的第二个强拍）：常态刻意做得比其他点更小更暗，
+   亮灯时再猛地放大提亮——靠「暗→亮、小→大」的反差标明落点，而不是只在亮灯时
+   稍微变大（那样不仔细看几乎察觉不到）。常态收缩用 0.85 的比例，配合降饱和与暗化。 */
+.beat-dot[data-beat='3'] {
+  --bd-size: 8px; /* 普通点 10px，落点常态缩到 80% */
+  width: var(--bd-size);
+  height: var(--bd-size);
+  align-self: center; /* 缩小后仍与整排垂直居中 */
+  background: color-mix(in srgb, var(--chip-bg) 62%, #4a5568);
+  opacity: 0.55;
+}
+
+.beat-dot[data-beat='3'].on {
+  background: color-mix(in srgb, var(--metro-accent) 62%, white);
+  box-shadow:
+    0 0 18px var(--metro-accent),
+    0 0 36px color-mix(in srgb, var(--metro-accent) 65%, transparent);
+  transform: scale(1.95); /* 相对自身 8px 放大 ≈15.6px，明显大于普通点亮灯时的 13px */
+  opacity: 1;
+}
+
+/* ---------- 底部：高对比实体钢琴层 ---------- */
+
+#keyboard-dock {
+  /* 钢琴层固定占视口 17vh（原 20vh 收 15%），把高度让给卡片内容 */
+  flex: 0 0 17vh;
+  min-height: 0;
+  margin: 6px 14px 14px;
+  /* 快反应计时条贴着钢琴上沿绝对定位 */
+  position: relative;
+}
+
+/* 快反应计时条：2px 横线，从满到空走完一个时限。
+   基础态刻意不声明 animation：reactDrain 只挂 .react-run，摘类时回落到"没有动画"，
+   不会重演出生波浪那种"类摘掉后动画从头重播"的毛病（见换和弦交接动画方案 §十七）。
+   宽度用 transform 缩放而不是 width，避免每帧触发布局。 */
+#react-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-primary);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 4;
+  transition: opacity 180ms ease;
+}
+
+#react-bar.react-run {
+  animation: reactDrain var(--react-dur, 1200ms) linear both;
+}
+
+@keyframes reactDrain {
+  0% {
+    opacity: 0.9;
+    transform: scaleX(1);
+    background: var(--accent-primary);
+  }
+  80% {
+    opacity: 0.9;
+    transform: scaleX(0.2);
+    background: var(--accent-primary);
+  }
+  100% {
+    opacity: 0.9;
+    transform: scaleX(0);
+    background: var(--accent-error);
+  }
+}
+
+#piano {
+  position: relative;
+  height: 100%;
+  display: flex;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 -4px 30px rgba(0, 0, 0, 0.18);
+}
+
+.key {
+  position: relative;
+  /* 回弹轴在琴键顶端（靠黑键一侧）：按下时只有底端下沉，与说明页示意一致 */
+  transform-origin: top center;
+  transition: transform 0.06s ease, filter 0.09s ease, box-shadow 0.25s ease;
+}
+
+/* 出生波浪（键盘视图切换 / 设备接入时的逐键入场）：用一次性类承载，不能挂到 .key 的基础态上。
+   CSS 动画的实例是跟着 animation-name 走的——只要哪条规则把 animation 换成 none 或别的动画，
+   等那条规则被摘掉、animation 回落"基础态"时，浏览器会当成一个新动画从 0 重播。
+   交接动画收尾（clearHandover）正好要摘 .ho-exit / .ho-enter，于是整排琴键从 opacity:0 重刷一遍，
+   在深色底上就是"先全变黑再刷新"。延迟仍走 --kb-in-delay，理由见下。 */
+.key.kb-born {
+  animation: kbKeyIn 0.45s ease var(--kb-in-delay, 0ms) backwards;
+  /* fill-mode 用 backwards：动画结束后释放 transform，不影响按压位移 */
+}
+
+@keyframes kbKeyIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.key.white {
+  flex: 1;
+  background: var(--key-white-bg);
+  border: 1px solid var(--key-white-border);
+  border-radius: 0 0 6px 6px;
+}
+
+.key.black {
+  position: absolute;
+  top: 0;
+  /* 键盘整体压矮后，黑键从 62% 提到 64%：仍接近真琴可见比例，
+     不至于在更短的琴键上显得「一截短桩」 */
+  height: 64%;
+  background: var(--key-black-bg);
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  border-top: none;
+  border-radius: 0 0 5px 5px;
+  /* 顶部高光倒角，提升立体感 */
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -3px 4px rgba(0, 0, 0, 0.35);
+  z-index: 2;
+}
+
+.key::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+/* 左手钴蓝 / 右手松石绿 双色目标 */
+.key.white.t-lh::before {
+  background: var(--accent-lh);
+  opacity: 0.42;
+  --ho-alpha: 0.42;
+}
+.key.black.t-lh::before {
+  background: var(--accent-lh);
+  opacity: 0.7;
+  --ho-alpha: 0.7;
+}
+.key.white.t-rh::before {
+  background: var(--accent-rh);
+  opacity: 0.42;
+  --ho-alpha: 0.42;
+}
+.key.black.t-rh::before {
+  background: var(--accent-rh);
+  opacity: 0.7;
+  --ho-alpha: 0.7;
+}
+
+/* 目标键主题色光晕：静态态要一眼可辨（外圈 + 环境晕 + 键内玻璃感内晕）。
+   用 z-index 把目标键抬起，避免光晕被相邻键体盖掉。 */
+.key.t-lh,
+.key.t-rh {
+  --key-tone: var(--accent-rh);
+  --glow-start:
+    0 0 0 0 color-mix(in srgb, var(--key-tone) 0%, transparent),
+    0 0 0 0 color-mix(in srgb, var(--key-tone) 0%, transparent),
+    inset 0 0 0 0 color-mix(in srgb, var(--key-tone) 0%, transparent),
+    inset 0 0 0 0 color-mix(in srgb, var(--key-tone) 0%, transparent);
+  --glow-final:
+    0 0 16px 2px color-mix(in srgb, var(--key-tone) 72%, transparent),
+    0 0 36px 8px color-mix(in srgb, var(--key-tone) 34%, transparent),
+    inset 0 0 18px color-mix(in srgb, var(--key-tone) 34%, transparent),
+    inset 0 -10px 22px color-mix(in srgb, var(--key-tone) 22%, transparent);
+  z-index: 1;
+  box-shadow: var(--glow-final);
+}
+.key.t-lh {
+  --key-tone: var(--accent-lh);
+}
+.key.black.t-lh,
+.key.black.t-rh {
+  z-index: 3;
+}
+
+/* 下一和弦预告：只在末拍 / 弹对空档出现。灰蓝虚线保留「下一和弦」的既有语义，
+   但不再是静止的框：描边与光晕按拍长持续呼吸（--next-breath-ms 由 keyboard.setTempo 写入），
+   节拍器开着时倒数第二拍起一拍亮一次，亮两下就轮换。
+   画在 ::after 上（键体本身不挂 animation），不影响按压 transform 与交接动画。 */
+.key.next-lh,
+.key.next-rh {
+  z-index: 1;
+}
+.key.black.next-lh,
+.key.black.next-rh {
+  z-index: 2;
+}
+.key.next-lh::after,
+.key.next-rh::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  outline: 2px dashed var(--next-preview);
+  outline-offset: -3px;
+  animation: nextPreviewBreath var(--next-breath-ms, 1100ms) ease-in-out infinite;
+}
+
+@keyframes nextPreviewBreath {
+  0%,
+  100% {
+    outline-color: color-mix(in srgb, var(--next-preview) 62%, transparent);
+    box-shadow:
+      0 0 6px 0 color-mix(in srgb, var(--next-preview) 14%, transparent),
+      inset 0 0 6px color-mix(in srgb, var(--next-preview) 8%, transparent);
+  }
+  50% {
+    outline-color: color-mix(in srgb, var(--next-preview) 82%, white);
+    box-shadow:
+      0 0 24px 5px color-mix(in srgb, var(--next-preview) 62%, transparent),
+      inset 0 0 24px 2px color-mix(in srgb, var(--next-preview) 36%, transparent);
+  }
+}
+
+/* 预告刚出现时的首次提亮：让"下一个是这个"的出现立刻被看见（不被淡入吃掉），
+   240ms 后类被摘掉，回落为持续呼吸。放在 .next-lh::after 之后靠位置取胜。 */
+.key.next-fresh::after {
+  animation: nextNudge 240ms var(--ease-soft) both;
+}
+
+@keyframes nextNudge {
+  0% {
+    outline-color: color-mix(in srgb, var(--next-preview) 78%, white);
+  }
+  100% {
+    outline-color: var(--next-preview);
+  }
+}
+
+/* 松手提示：预告亮着时，仍按着的旧和弦键（且不属于下一个和弦）上，一层主题色光
+   从键底浮起、铺满再散掉，按拍长循环——键面像在「往上抽」，提示抬手松键，
+   别把现在的和弦按进下一拍（否则换和弦后会被判成目标外音）。
+   光层留在键内（scaleY ≤ 1），不外溢盖住邻键。 */
+.key.release-cue::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--key-tone, var(--accent-primary)) 50%, transparent) 0%,
+    color-mix(in srgb, var(--key-tone, var(--accent-primary)) 22%, transparent) 55%,
+    transparent 100%
+  );
+  transform-origin: 50% 100%;
+  animation: releaseLift var(--next-breath-ms, 1100ms) cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes releaseLift {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.25);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .key.next-lh::after,
+  .key.next-rh::after {
+    animation: none;
+    box-shadow:
+      0 0 12px 2px color-mix(in srgb, var(--next-preview) 34%, transparent),
+      inset 0 0 12px color-mix(in srgb, var(--next-preview) 20%, transparent);
+  }
+  .key.release-cue::after {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+/* 键盘禁用态：启动音乐播放期间整体置灰并阻断交互 */
+#piano.disabled {
+  pointer-events: none;
+  filter: grayscale(0.92) brightness(0.82);
+  opacity: 0.7;
+  transition: filter 0.45s ease, opacity 0.45s ease;
+}
+
+#piano:not(.disabled) {
+  transition: filter 0.45s ease, opacity 0.45s ease;
+}
+
+/* 按压物理跟手反馈：按键是一块绕后方键轴（图中顶端）转动的杠杆——
+   上端贴着轴几乎不动（所以与邻键保持同高），前端向下沉并向后离开视线。
+   投影上这两个结果就是：底端变短 + 底边略微收窄，收出一点点倒梯形。
+   用「紧透视 + 小角度 rotateX」一次给出，不用 clip-path 拼梯形（会把目标键的主题色光晕一起裁掉）。
+   缩短量由「透视距离 ÷ 键高」和角度共同决定，所以透视不能写死成像素：
+   键高在 45% 高小窗是 118px、5K 全屏是 225px，同一个 280px 会让大的那只缩短 2.4%、
+   小的那只只缩 1.6%。这里把透视写成 vh（键高实测恒为 15.6vh 上下，透视取它的 2.1 倍），
+   角度取 2°，解 h·cosθ·p/(p + h·sinθ) = 0.983h，任意窗宽都稳定落在 1.7%。 */
+.key.pressed {
+  transform: perspective(32.7vh) rotateX(-1.85deg);
+}
+
+.key.white.pressed {
+  filter: brightness(0.88);
+}
+
+.key.black.pressed {
+  filter: brightness(1.55);
+}
+
+.key.pressed::before {
+  /* 颜色随力度从主题色向亮白过渡：轻弹偏暗青、重击白热（--press-intensity 0.35~1.0） */
+  background: color-mix(
+    in srgb,
+    white calc((var(--press-intensity, 1) - 0.35) * 130%),
+    var(--accent-active)
+  );
+  opacity: calc(0.85 * var(--press-intensity, 1));
+  box-shadow: inset 0 0 calc(26px * var(--press-intensity, 1)) calc(2px * var(--press-intensity, 1))
+    var(--accent-active);
+}
+
+/* 自由弹奏：按住即整键铺主题色，但强弱分三层——根音最浓、其余和声音淡一档、越往高音越淡。
+   层级由 keyboard.tintHeld 算好的 --press-lvl（0~1）驱动，颜色统一走 --press-tone，
+   不再往白色里混，避免每个键都灰成同一片雾。
+   另外按住时间越久光晕越浓：光晕推到最亮就是「可以松手了」的提示。 */
+#piano.press-tint .key.pressed::before {
+  background: var(--press-tone, var(--accent-primary));
+  opacity: calc(var(--press-lvl, 0.85) * (0.72 + 0.28 * var(--press-intensity, 1)));
+}
+
+/* 按住时长光晕：从键根往上打光，3.6s 推到最亮，等于「这键按太久了，可以松手」。
+   留在键内做（::after），不往键外溢：琴键是同级定位元素，外溢光会被右边的键盖掉一半。
+   浓度乘 --press-lvl，保证高音区那些淡键按久了也不会反客为主。 */
+#piano.press-tint .key.pressed::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    96% 74% at 50% 100%,
+    color-mix(in srgb, var(--press-tone, var(--accent-primary)) 34%, white) 0%,
+    color-mix(in srgb, var(--press-tone, var(--accent-primary)) 16%, transparent) 56%,
+    transparent 86%
+  );
+  opacity: 0;
+  animation: pressHoldRise 3.2s cubic-bezier(0.3, 0, 0.4, 1) forwards;
+}
+
+@keyframes pressHoldRise {
+  to {
+    opacity: calc(1.1 * var(--press-lvl, 0.8));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #piano.press-tint .key.pressed::after {
+    animation: none;
+    opacity: calc(0.5 * var(--press-lvl, 0.8));
+  }
+}
+
+/* 错误警示（柔和红色叠加，无弹窗无音效） */
+.key.error::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent-error);
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* MIDI 跟弹的逐音进度（待弹黄 / 弹对绿 / 错和弦红）只画在钢琴卷帘上，
+   琴键只保留左右手主题色与指法徽章；错音红罩沿用训练模式的 .error 规则。 */
+
+/* 训练手位聚光：可达音域之外的琴键淡显（按下时恢复亮度，不干扰探索） */
+.key.dimmed {
+  opacity: 0.75;
+  filter: grayscale(0.5);
+  transition: opacity 0.3s ease, filter 0.3s ease;
+}
+
+.key.dimmed.pressed,
+.key.dimmed.t-lh,
+.key.dimmed.t-rh {
+  opacity: 1;
+  filter: none;
+}
+
+/* 分解练习导航：呼吸高亮"下一个该弹的键"（惩罚期引导，从低到高逐音） */
+.key.arp-next::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* 圆角继承琴键形状；描边用 outline 负偏移内贴键缘，不额外缩进、完整覆盖键面 */
+  border-radius: inherit;
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  pointer-events: none;
+  animation: arpNextBreath 0.9s ease-in-out infinite;
+  z-index: 3;
+}
+
+@keyframes arpNextBreath {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 分解练习一遍完成：光点扫过琴键，提示回到起点再来一遍。
+   用 ::before 承载（::after 已被 arp-next 呼吸框占用）；低饱和主题色微光，不打断黄底警示。 */
+.key.arp-sweep::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent-primary) 42%, transparent),
+    color-mix(in srgb, var(--accent-primary) 12%, transparent));
+  animation: arpSweep 0.35s var(--ease-soft) var(--sweep-delay, 0ms) both;
+}
+
+@keyframes arpSweep {
+  0% { opacity: 0; transform: scaleY(0.4); }
+  35% { opacity: 0.9; transform: scaleY(1); }
+  100% { opacity: 0; transform: scaleY(1); }
+}
+
+/* 换下一个和弦：色块淡入淡出 + 光晕从 0 长大落到静态终态。
+   两段色块都只动"目标色层"（.key::before），键体本身不位移/缩放：
+   1) 出生波浪仍挂在一次性的 .kb-born 上，不挂 .key 基础态；
+   2) 缩放色块在快歌里显得拖沓，也和液态玻璃的柔和通透不搭。
+   语汇改为"灯灭 → 灯亮 + 光晕展开"：
+   - 旧键：整块快速淡出，外光晕同步收掉，不收缩、不留方向；
+   - 新键：整块从 0 淡入，同时光晕从 0 逐渐长大到静态终态，像灯被点亮后稳下来；
+   - 错峰按音高从左到右，低音先亮、高音后亮，视线能顺着扫过去。
+   时长与错峰由 keyboard.ts 按当前生效 BPM 的拍长推算，经 --ho-* 变量注入。 */
+/* 退场键 / 入场键的键体不写其它常驻规则（尤其不写 animation）：
+   写 `animation: none` 会在类被摘掉时把出生波浪"回滚重播"。 */
+
+/* 退场键的外光晕同步消散 */
+.key.ho-exit {
+  animation: hoGlowOut var(--ho-exit-dur, 180ms) ease-in-out var(--ho-delay, 0ms) both;
+}
+
+@keyframes hoGlowOut {
+  0% {
+    box-shadow:
+      0 0 16px 2px color-mix(in srgb, var(--ho-exit-color, var(--accent-primary)) 72%, transparent),
+      0 0 36px 8px color-mix(in srgb, var(--ho-exit-color, var(--accent-primary)) 34%, transparent),
+      inset 0 0 18px color-mix(in srgb, var(--ho-exit-color, var(--accent-primary)) 34%, transparent),
+      inset 0 -10px 22px color-mix(in srgb, var(--ho-exit-color, var(--accent-primary)) 22%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent,
+      inset 0 0 0 0 transparent,
+      inset 0 0 0 0 transparent;
+  }
+}
+
+.key.ho-exit::before {
+  background: var(--ho-exit-color, var(--accent-primary));
+  --ho-exit-alpha: 0.42;
+  transform: none;
+  animation: hoDim var(--ho-exit-dur, 180ms) ease-in-out var(--ho-delay, 0ms) both;
+}
+/* 黑键底色深，退场起点用更高的不透明度，和白键观感一致 */
+.key.black.ho-exit::before {
+  --ho-exit-alpha: 0.7;
+}
+/* 纯透明度淡出，不加提亮/缩放：动作要像光慢慢散掉，而不是闪一下 */
+@keyframes hoDim {
+  0% {
+    opacity: var(--ho-exit-alpha, 0.42);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 入场起点：隐藏并压掉基础过渡，等 --ho-delay 到了再由 hoLight 接管。
+   选择器带 .t-lh / .t-rh 是为了压过 .key.white.t-lh::before（0,3,1）的目标不透明度。 */
+.key.ho-enter::before,
+.key.ho-enter.t-lh::before,
+.key.ho-enter.t-rh::before {
+  opacity: 0;
+  transition: none;
+  animation: none;
+  transform: none;
+}
+
+.key.ho-enter.ho-enter-on::before,
+.key.ho-enter.ho-enter-on.t-lh::before,
+.key.ho-enter.ho-enter-on.t-rh::before {
+  animation: hoLight var(--ho-enter-dur, 260ms) ease-in-out var(--ho-delay, 0ms) both;
+}
+
+/* 新目标键的外光晕从无到有、越扩越大，直到落到静态 .t-lh/.t-rh 的终态光晕 */
+.key.ho-enter.ho-enter-on {
+  animation: hoGlowGrow var(--ho-glow-dur, var(--ho-enter-dur, 260ms)) cubic-bezier(0.4, 0, 0.25, 1) var(--ho-delay, 0ms) both;
+}
+
+@keyframes hoGlowGrow {
+  0% {
+    box-shadow: var(--glow-start);
+  }
+  100% {
+    box-shadow: var(--glow-final);
+  }
+}
+
+/* 淡入：透明度从 0 平滑升到目标值，只留一点同色相提亮（1.4 → 1）做"被点亮"的读数。
+   不做亮度猛冲、不加渐变/内高光，避免生硬和油腻。
+   注意：这里不画虚线轮廓——空心虚线只用于「下一和弦预告」，
+   交接时不借用，否则换和弦瞬间会出现一圈像预告的虚线，盖过弹对后的真预告。 */
+
+@keyframes hoLight {
+  0% {
+    opacity: 0;
+    filter: brightness(1.4);
+  }
+  100% {
+    opacity: var(--ho-alpha, 0.42);
+    filter: brightness(1);
+  }
+}
+
+/* 打断收敛：新一轮切换到来时，上一轮 40ms 内补到终态再退场，不留在半空 */
+.key.ho-exit.ho-settle {
+  animation: none;
+  box-shadow: none;
+  transition: box-shadow 40ms ease-out;
+}
+.key.ho-enter.ho-settle {
+  animation: none;
+  box-shadow: var(--glow-final);
+  transition: box-shadow 40ms ease-out;
+}
+.key.ho-exit.ho-settle::before {
+  animation: none;
+  opacity: 0;
+  transition: opacity 40ms ease-out;
+}
+.key.ho-enter.ho-settle::before,
+.key.ho-enter.ho-settle.t-lh::before,
+.key.ho-enter.ho-settle.t-rh::before {
+  animation: none;
+  opacity: var(--ho-alpha, 0.42);
+  transition: opacity 40ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .key.ho-exit,
+  .key.ho-enter.ho-enter-on {
+    animation: none;
+  }
+  .key.ho-exit {
+    box-shadow: none;
+  }
+}
+
+/* 达成确认光效 */
+.key.success {
+  box-shadow: inset 0 0 26px var(--accent-active);
+}
+
+/* 音名标注（目标键位） */
+.key .note-label {
+  position: absolute;
+  /* 白键下半部分居中显示，避开顶部黑键区域 */
+  top: auto;
+  bottom: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  color: var(--text-secondary);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  transition:
+    opacity 0.3s var(--ease-soft),
+    color 0.32s var(--ease-soft),
+    padding 0.38s var(--ease-spring),
+    border-radius 0.38s var(--ease-spring),
+    background 0.32s var(--ease-soft),
+    box-shadow 0.32s var(--ease-soft),
+    transform 0.38s var(--ease-spring);
+}
+
+.key.t-lh .note-label,
+.key.t-rh .note-label {
+  opacity: 1;
+  font-weight: 700;
+}
+
+.key.t-lh .note-label {
+  color: var(--accent-lh);
+}
+
+.key.t-rh .note-label {
+  color: var(--accent-rh);
+}
+
+.key.black .note-label {
+  top: auto;
+  /* 键盘压到 20vh 后黑键更矮：音名上移，给右下角指法徽章留出完整空间 */
+  bottom: 22px;
+  color: #cbd5e1;
+}
+
+/* 分解练习已弹对的音：琴键音名直接以主题色胶囊覆盖，进度一眼可见 */
+.key.arp-done .note-label {
+  opacity: 1;
+  color: #fff;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--accent-grad);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent-primary) 60%, transparent);
+  transform: translateX(-50%) scale(1.12);
+}
+
+/* C4 中央锚点 */
+/* C4 锚点文字：真实子元素（不用 ::after，避免与 arp-next 呼吸框伪元素层叠冲突） */
+.anchor-label {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  color: var(--text-secondary);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.key.c4-anchor .anchor-dot {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-rh);
+  pointer-events: none;
+}
+
+/* ---------- 定制和弦进行编辑器浮层 ---------- */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.4);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.modal-panel {
+  width: min(560px, 92vw);
+  max-height: 84vh;
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  animation: modalIn 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-header h2 {
+  font-size: 18px;
+}
+
+/* ---------- 新手引导：复用模态液态过渡，步骤切换用位移 + 淡入 ---------- */
+.onboarding-panel {
+  width: min(520px, 92vw);
+}
+
+.onboarding-dots {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.onboarding-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  transition: width 0.32s var(--ease-spring), background 0.32s var(--ease-soft);
+}
+
+.onboarding-dot.active {
+  width: 22px;
+  background: var(--accent-primary);
+}
+
+.onboarding-body {
+  min-height: 172px;
+  padding: 4px 2px;
+}
+
+.onboarding-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: onboardingStepIn 0.36s var(--ease-soft) both;
+}
+
+@keyframes onboardingStepIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px) scale(0.98);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+.onboarding-step h3 {
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+.onboarding-step p,
+.onboarding-step li {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.onboarding-step em {
+  color: var(--accent-primary);
+  font-style: normal;
+  font-weight: 600;
+}
+
+.onboarding-step .onboarding-docs-link {
+  color: var(--accent-primary);
+  font-weight: 700;
+  text-decoration: none;
+  border-bottom: 1px dashed currentColor;
+}
+
+.onboarding-step .onboarding-docs-link:hover {
+  color: var(--accent-active);
+  border-bottom-style: solid;
+}
+
+.onboarding-step ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 颜色词：显示对应颜色，建立"词 → 状态色"直觉 */
+.onboarding-step .c-short {
+  color: color-mix(in srgb, var(--accent-primary) 38%, #8a949e);
+  font-weight: 600;
+}
+
+.onboarding-step .c-good {
+  color: var(--accent-active);
+  font-weight: 600;
+}
+
+.onboarding-step .c-long {
+  color: var(--accent-error);
+  font-weight: 600;
+}
+
+/* 极简位置示意图：低视觉噪声，只标出右上角两个入口。
+   MIDI 状态是带状态点的胶囊，配置是按钮——按真实形态画，不套无意义长条底。 */
+.onboarding-sketch {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.onboarding-sketch .os-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.onboarding-sketch .os-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.onboarding-sketch .os-dot-midi {
+  background: var(--accent-primary);
+}
+
+/* 配置入口：与顶栏按钮同一套描边胶囊样式，不用状态灯 */
+.onboarding-sketch .os-config {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--menu-border);
+  background: var(--chip-bg);
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.onboarding-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.onboarding-nav {
+  display: flex;
+  gap: 8px;
+}
+
+.editor-add {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 拍数比例条：按 beats 占比分配宽度，点段定位到对应行；细线条，不做卡片 */
+.editor-map {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.editor-map.hidden {
+  display: none;
+}
+
+.editor-map-head {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  opacity: 0.8;
+  letter-spacing: 0.3px;
+}
+
+.editor-map-track {
+  display: flex;
+  gap: 2px;
+  height: 26px;
+  min-width: 0;
+}
+
+/* 拍数比例条：按色彩族给半透明填充块，直角、无任何彩色边框 */
+.editor-map-seg {
+  flex-basis: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--seg-fam, var(--accent-primary)) 16%, transparent);
+  color: var(--text-primary);
+  font: 600 10.5px/1 var(--font-sans, 'Segoe UI', sans-serif);
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 0.16s ease;
+}
+
+.editor-map-seg:hover,
+.editor-map-seg.is-active {
+  background: color-mix(in srgb, var(--seg-fam, var(--accent-primary)) 30%, transparent);
+}
+
+.editor-map-seg .em-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-map-seg .em-beats {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* 就地编辑已保存进行时的状态条：同为分隔线行式 */
+.editor-editing-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 0 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 70%, transparent);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.editor-editing-bar.hidden {
+  display: none;
+}
+
+#editor-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 60px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* 编辑器和弦列表：与"我的进行"同规范——分隔线行式，非卡片 */
+.editor-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 2px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 70%, transparent);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* 行顶细线按本段拍数占总拍数的比例显示，长短一眼可见 */
+.editor-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(var(--beat-ratio, 0) * 100%);
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-primary) 22%, transparent);
+  pointer-events: none;
+}
+
+.editor-item.is-focus {
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+}
+
+.editor-item:last-child {
+  border-bottom: 0;
+}
+
+.editor-item.empty {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-secondary);
+  align-items: center;
+}
+
+.editor-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 显示即控件：和弦与参数直接排成一句带空格的文字，每个词元都可点开下拉切换 */
+.editor-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.editor-item-sep {
+  color: var(--text-secondary);
+  font-weight: 400;
+  opacity: 0.6;
+  user-select: none;
+}
+
+/* 行内词元：自绘现代选择器的文字态，按内容自然撑开，不截断 */
+.inline-select {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0 1px;
+  margin: 0;
+  font: inherit;
+  color: var(--text-secondary);
+  font-weight: 500;
+  line-height: inherit;
+  cursor: pointer;
+  outline: none;
+  white-space: nowrap;
+  transition: background 0.14s ease;
+}
+
+.inline-select.is-chord-token {
+  color: var(--item-ink, var(--text-primary));
+  font-weight: 600;
+}
+
+.inline-select:hover,
+.inline-select:focus-visible {
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+}
+
+.inline-select .editor-select-arrow {
+  font-size: 9px;
+  opacity: 0.45;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.inline-select:hover .editor-select-arrow,
+.inline-select[aria-expanded='true'] .editor-select-arrow {
+  opacity: 0.9;
+}
+
+.inline-select[aria-expanded='true'] .editor-select-arrow {
+  transform: rotate(180deg);
+}
+
+/* 顶部添加行：自绘选择器按字段给足宽度，力度文案完整显示 */
+.editor-add .editor-select-trigger {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.editor-add .editor-select-trigger:hover {
+  border-color: color-mix(in srgb, var(--accent-primary) 40%, transparent);
+}
+
+.editor-add #editor-root { min-width: 56px; }
+.editor-add #editor-quality { min-width: 92px; }
+.editor-add #editor-meter { min-width: 70px; }
+.editor-add #editor-beats { min-width: 74px; }
+.editor-add #editor-rhythm { min-width: 120px; }
+.editor-add #editor-dynamics { min-width: 140px; }
+
+.editor-select-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-select-arrow {
+  flex: 0 0 auto;
+  color: var(--accent-primary);
+  font-size: 10px;
+  transition: transform 0.25s var(--liquid-ease);
+}
+
+.editor-select-trigger[aria-expanded='true'] .editor-select-arrow {
+  transform: rotate(180deg);
+}
+
+/* 统一浮层菜单：fixed 定位挂在 body 上，不受列表滚动容器裁剪。
+   淡入不做位移，避免与锚点定位产生视觉偏差 */
+.editor-select-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: max-content;
+}
+
+.editor-select-menu:not(.hidden) {
+  animation: editorSelectMenuIn 0.14s ease-out;
+}
+
+@keyframes editorSelectMenuIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.editor-tools {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.editor-tools .btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.editor-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.text-input {
+  flex: 1;
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  color: var(--text-primary);
+  border-radius: var(--radius-ctl);
+  padding: 8px 12px;
+  font-size: 13px;
+  outline: none;
+}
+
+/* 小高度窗口（如分屏预览）下的优雅降级：压缩浮岛内容，保证按钮不被裁剪
+   浮岛已合并音名与指法行，纵向少一个区块，故阈值下调到 620px */
+@media (max-height: 620px) {
+  .mode-hint {
+    display: none;
+  }
+  .chord-symbol {
+    font-size: clamp(24px, 5.5vh, 40px);
+  }
+  .chord-symbol.small {
+    font-size: clamp(18px, 4vh, 28px);
+  }
+  .chord-roman {
+    font-size: 10.5px;
+  }
+  .chord-notes {
+    font-size: 10.5px;
+    letter-spacing: 0.8px;
+  }
+  #chord-island {
+    /* 保留光晕溢出空间，避免短窗口下当前胶囊辉光被浮岛滚动容器裁切 */
+    padding: 16px 28px;
+    gap: 4px;
+  }
+  #iso-panel,
+  #prog-panel {
+    gap: 4px; /* 小高度窗口：信息行间距同步压缩，保证内容不被裁剪 */
+  }
+  .prog-tape {
+    --tape-h: 78px; /* 短窗口：只压窗口高度，格宽跟着 21vw 走 */
+  }
+  #preview-btn {
+    padding: 4px 12px;
+    font-size: 11px;
+  }
+}
+
+/* ---------- 小窗口最大化提醒：非阻塞浮条，不遮挡顶部悬停热区 ---------- */
+.window-size-alert {
+  position: fixed;
+  z-index: 200;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 40px);
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background:
+    linear-gradient(var(--menu-surface), var(--menu-surface)) padding-box,
+    var(--glass-rim) border-box;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28),
+    0 0 0 1px color-mix(in srgb, var(--accent-primary) 32%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  animation: wsaIn 0.42s var(--ease-soft) both;
+}
+
+.window-size-alert.hidden,
+.window-size-alert.hidden.hidden {
+  display: none;
+}
+
+.wsa-icon {
+  flex-shrink: 0;
+  color: var(--accent-primary);
+}
+
+.wsa-text {
+  white-space: nowrap;
+}
+
+#maximize-now,
+#dismiss-size-alert {
+  flex-shrink: 0;
+}
+
+@keyframes wsaIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-12px) scale(0.96);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+/* ============================================================
+   液态过渡系统（Liquid Transitions）
+   · 显隐：display 参与过渡（allow-discrete）+ @starting-style 提供液态起点
+   · 形变：圆角 / 尺寸 / 滤镜连续插值，全程不做 scale 型宽度跳变
+   ============================================================ */
+:root {
+  --liquid-dur: 0.36s;
+  --liquid-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  /* 顶栏布局位移：320ms / easeOutQuint，供 FLIP 与模式选项滑入共用 */
+  --layout-move-dur: 320ms;
+  --layout-move-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --liquid-scale: 0.94;
+  --liquid-rise: -8px;
+  --liquid-blur: 5px;
+  --liquid-radius: 26px;
+}
+
+/* 显隐不再硬切：双类提升特异性，覆盖 .pod-group/.modal 等后定义的 display:flex */
+.hidden {
+  display: none;
+}
+
+/* 类级显示规则由 .hidden.hidden (0,2,0) 覆盖；ID 级显示规则（#iso-panel 等）
+   由 [id].hidden.hidden (1,2,0) 覆盖。均不用 !important，display 仍可参与 allow-discrete 过渡 */
+.hidden.hidden,
+[id].hidden.hidden {
+  display: none;
+}
+
+@supports (transition-behavior: allow-discrete) {
+  /* 主浮层：胶囊形变展开 + 圆角收敛 + 模糊消散 */
+  .kb-popover,
+  .midi-menu,
+  .modal-panel,
+  .seg-group {
+    transition:
+      opacity var(--liquid-dur) var(--liquid-ease),
+      transform var(--liquid-dur) var(--liquid-ease),
+      filter var(--liquid-dur) var(--liquid-ease),
+      border-radius var(--liquid-dur) var(--liquid-ease),
+      display var(--liquid-dur) allow-discrete,
+      background 0.25s ease,
+      border-color 0.25s ease,
+      box-shadow 0.25s ease;
+  }
+
+  /* 模态遮罩：只做淡入淡出，避免与面板的液态形变叠加抖动 */
+  .modal {
+    transition: opacity 0.28s ease, display 0.28s allow-discrete;
+  }
+
+  /* 轻量区块：仅透明与位移（不加模糊，避免多层滤镜同时触发掉帧） */
+  .share-import,
+  .share-result,
+  .report-unlock,
+  .variant-badge,
+  .variant-dots,
+  .move-hint,
+  .iso-feedback,
+  .blind-hint,
+  .jingle-skip-hint,
+  .mode-options,
+  .free-panel {
+    transition:
+      opacity var(--liquid-dur) var(--liquid-ease),
+      transform var(--liquid-dur) var(--liquid-ease),
+      border-radius var(--liquid-dur) var(--liquid-ease),
+      display var(--liquid-dur) allow-discrete;
+  }
+
+  /* 单和弦控制台：从触发胶囊下沿向下展开 / 向上收拢 */
+  .iso-console-pop {
+    transition:
+      opacity var(--liquid-dur) var(--liquid-ease),
+      transform var(--liquid-dur) var(--liquid-ease),
+      filter var(--liquid-dur) var(--liquid-ease),
+      display var(--liquid-dur) allow-discrete;
+  }
+
+  /* 胶囊形变：从右上角触发按钮的边界展开宽高与圆角。
+     transform-origin 锚在触发侧，非等比 scale 让面板由按钮大小的胶囊长成完整面板；
+     变换不参与布局，因此内部控件不会在动画期间被重排。 */
+  @starting-style {
+    .kb-popover,
+    .midi-menu {
+      opacity: 0;
+      transform: scale(0.36, 0.2);
+      border-radius: 999px;
+      filter: blur(3px);
+    }
+
+    .modal-panel {
+      opacity: 0;
+      transform: translateY(var(--liquid-rise));
+      filter: blur(var(--liquid-blur));
+      border-radius: var(--liquid-radius);
+    }
+
+    .modal {
+      opacity: 0;
+    }
+
+    .share-import,
+    .share-result,
+    .report-unlock,
+    .variant-badge,
+    .variant-dots,
+    .move-hint,
+    .iso-feedback,
+    .blind-hint,
+    .jingle-skip-hint,
+    .mode-options,
+    .free-panel {
+      opacity: 0;
+      transform: translateY(6px);
+      border-radius: 22px;
+    }
+
+    .iso-console-pop {
+      opacity: 0;
+      transform: translateY(-10px) scaleY(0.92);
+      filter: blur(2px);
+    }
+  }
+
+  /* 退出态：display 切到 none 前元素仍参与渲染，必须显式给出
+     opacity / transform / filter 的终点，否则关闭时只会硬切消失。 */
+  .kb-popover.hidden,
+  .midi-menu.hidden {
+    opacity: 0;
+    transform: scale(0.36, 0.2);
+    border-radius: 999px;
+    filter: blur(3px);
+    pointer-events: none;
+  }
+
+  .modal-panel.hidden {
+    opacity: 0;
+    transform: translateY(var(--liquid-rise));
+    filter: blur(var(--liquid-blur));
+    border-radius: var(--liquid-radius);
+    pointer-events: none;
+  }
+
+  .modal.hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .share-import.hidden,
+  .share-result.hidden,
+  .report-unlock.hidden,
+  .variant-badge.hidden,
+  .variant-dots.hidden,
+  .move-hint.hidden,
+  .iso-feedback.hidden,
+  .blind-hint.hidden,
+  .jingle-skip-hint.hidden,
+  .mode-options.hidden,
+  .free-panel.hidden {
+    opacity: 0;
+    transform: translateY(6px);
+    border-radius: 22px;
+    pointer-events: none;
+  }
+
+  /* 模式选项：进入从左侧滑入，退出向右滑出；与共享控件 FLIP 同步 */
+  .mode-options {
+    /* 不做 display 离散过渡：旧组立即退出布局，新组以 @starting-style 滑入，
+       共享控件的真实位移交给 FLIP 处理，避免两组短暂同时占位。 */
+    transition:
+      opacity var(--layout-move-dur) var(--layout-move-ease),
+      transform var(--layout-move-dur) var(--layout-move-ease);
+    transition-behavior: normal;
+  }
+
+  @starting-style {
+    .mode-options {
+      transform: translateX(-14px) translateY(6px);
+    }
+  }
+
+  .mode-options.hidden {
+    transform: translateX(14px) translateY(6px);
+  }
+
+  .iso-console-pop.hidden {
+    opacity: 0;
+    transform: translateY(-10px) scaleY(0.92);
+    filter: blur(2px);
+    pointer-events: none;
+  }
+}
+
+/* ============================================================
+   宽屏布局（16:9 / 16:10 台式机显示器）
+   窄屏与最小宽度 1200px 以下维持原纵向布局，不受影响
+   ============================================================ */
+@media (min-width: 1600px) and (min-height: 800px) and (min-aspect-ratio: 8 / 5) {
+  /* 主卡片放宽：利用横向空间，避免信息挤成窄条；宽度口径与基础规则一致 */
+  #chord-island {
+    padding: 22px 42px 18px;
+  }
+
+  /* 单和弦视图：和弦名 / 级数 / 音名横向并排，其余提示整行沉底 */
+  #iso-panel:not(.hidden) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px 40px;
+  }
+  #iso-symbol {
+    order: 1;
+  }
+  #iso-roman {
+    order: 2;
+  }
+  #iso-notes {
+    order: 3;
+  }
+  #iso-panel:not(.hidden) > :not(#iso-symbol):not(#iso-roman):not(#iso-notes) {
+    order: 4;
+    width: 100%;
+  }
+
+  /* 进行视图：宽屏给足格宽 */
+  .prog-tape {
+    --tape-h: 100px;
+  }
+  /* 跑马灯不滚动。原先单行溢出滚动，为了「当前格居中」又给两端塞半屏空档，
+     结果是桌面端多出一条横向滚动条、当前格也未必稳在正中。
+     和弦数量本来就是个位数，换行居中即可——行首行尾各贴各的，整排永远对称。 */
+  #chips:not(.hidden) > .chip {
+    flex: none;
+    white-space: nowrap;
+  }
+  .chord-symbol {
+    font-size: clamp(56px, 5.5vw, 84px);
+  }
+  .chord-symbol.small {
+    font-size: clamp(28px, 2.4vw, 44px);
+  }
+}
+
+/* 卡片底部的两条临时信息（首次激活引导 / 弹对反馈）都在绝对定位层，不占主信息流：
+   出现时把同一行的常态提示让出来，避免文字叠压。此前用给浮岛加 padding-bottom 的方式避让，
+   会让「整块纵向居中」的内容随反馈一显一隐地上下跳。 */
+#chord-island:has(#iso-feedback:not(.hidden)) #iso-hint,
+#chord-island:has(.starter-guide:not(.hidden)) #iso-hint {
+  opacity: 0;
+}
+
+/* 滚动条细化 */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--chip-bg);
+  border-radius: 4px;
+}
+
+/* ============================================================
+   主卡片宽度三段式（放在文件末尾以确保优先级）
+   < 768px    固定 768px：不再自适应缩小，靠页面横向滚动条承载
+   768–2048px 90vw：随窗口自适应
+   ≥ 2048px   80vw：宽屏两侧留余量
+   ============================================================ */
+@media (min-width: 768px) and (max-width: 2048px) {
+  #chord-island {
+    width: 90vw;
+  }
+}
+
+@media (min-width: 2048px) {
+  #chord-island {
+    width: 80vw;
+  }
+}

@@ -1,0 +1,14 @@
+开箱指南（已合并至 README.md）
+=============================
+
+本文件的完整内容已统合到项目根目录 README.md（「快速开始」「你可以从任何一扇门进去」
+「常见问题」），不再在这里维护第二份。用户可见的完整说明页另见 ../docs.html。
+
+最短提示：
+- Windows 双击 start.bat；macOS 双击 start.command 或程序坞里的 ChordFlow.app；
+  也可 npm run dev -- --port 5191 --strictPort，用 Chrome / Edge 打开 localhost:5191。
+- 点一下页面激活声音，欢迎曲可跳过；插上 MIDI 键盘自动识别键数，无键盘可用字母键 A~;。
+- 判定异常看控制台 [MIDI] 日志；全程离线，数据存本机。
+
+完整产品与使用介绍：../README.md
+开发、编译与验证规范：开发编译规范.md

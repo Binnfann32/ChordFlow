@@ -1,0 +1,23 @@
+# 依赖与构建产物
+node_modules/
+dist/
+release/
+src-tauri/target/
+*.log
+
+# 本地环境与编辑器
+.env
+.env.*
+.vscode/
+.idea/
+*.swp
+
+# macOS 系统文件
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# 个人练习记录 / 导出数据 / 临时文件
+practice.json
+*.practice.json
+*.tmp

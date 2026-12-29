@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- 本页不使用任何 localStorage / sessionStorage / cookie；以下 meta 仅提示浏览器不缓存本文件 -->
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+<meta http-equiv="Pragma" content="no-cache" />
+<meta http-equiv="Expires" content="0" />
+<title>ChordFlow 和弦训练器 · 玩法与使用说明</title>
+<script>
+  // Tauri 桌面壳兼容层：壳层已注入 window.chordflowWindow 时原样保留，浏览器版不注入。
+  (function () {
+    if (window.chordflowWindow || !window.__TAURI__) return;
+    var core = window.__TAURI__.core;
+    if (!core) return;
+    window.chordflowWindow = {
+      close: function () { return core.invoke('window_close'); }
+    };
+  })();
+</script>
+<style>
+  :root {
+    --radius-lg: 24px;
+    --radius-md: 16px;
+    --radius-pill: 999px;
+    --font-ui: 'Avenir Next', 'Avenir', 'Segoe UI Variable Text', 'Segoe UI', 'Candara', 'Myriad Pro', 'PingFang SC', 'Noto Sans SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    system-ui, sans-serif;
+    --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace;
+    --liquid-dur: 0.36s;
+    --liquid-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --page-dur: 520ms;
+    --page-ease: cubic-bezier(0.65, 0, 0.35, 1);
+    --doc-width: 1080px;
+  }
+  :root[data-theme='dark'] {
+    --bg: #101319; --bg-2: #0b0e13; --text: #eef2f6; --muted: #9fb2bd; --muted-2: #7d8a96;
+    --surface: rgba(255, 255, 255, 0.055); --border: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(20, 200, 206, 0.38); --accent: #14c8ce; --accent-deep: #0e9aa0;
+    --accent-soft: rgba(20, 200, 206, 0.11); --accent-text: #06282a;
+    --shadow: 0 18px 48px rgba(0, 0, 0, 0.28); --white-key: #f2f6f7;
+  }
+  :root[data-theme='light'] {
+    --bg: #eef3f6; --bg-2: #e3ebef; --text: #16232a; --muted: #4e626c; --muted-2: #657981;
+    --surface: rgba(255, 255, 255, 0.68); --border: rgba(12, 68, 75, 0.1);
+    --border-strong: rgba(14, 154, 160, 0.42); --accent: #0e9aa0; --accent-deep: #08767b;
+    --accent-soft: rgba(14, 154, 160, 0.09); --accent-text: #ffffff;
+    --shadow: 0 18px 44px rgba(24, 62, 70, 0.1); --white-key: #ffffff;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 96px; }
+  body {
+    margin: 0; min-height: 100vh; font-family: var(--font-ui); font-weight: 500; color: var(--text);
+    background: linear-gradient(165deg, var(--bg), var(--bg-2));
+    transition: background var(--liquid-dur) var(--liquid-ease), color var(--liquid-dur) var(--liquid-ease);
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-family: var(--font-mono); font-size: 0.92em; color: var(--accent-deep); }
+  :root[data-theme='dark'] code { color: #7de4e8; }
+
+  .glass {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--shadow);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  }
+  /* 顶栏：导航条而非卡片——去玻璃底与圆角，sticky 时以底部细线分层 */
+  .topbar {
+    position: sticky; top: 0; z-index: 20; max-width: var(--doc-width); margin: 0 auto;
+    display: flex; align-items: center; gap: 16px; padding: 12px 18px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 800; letter-spacing: 0.6px; white-space: nowrap; }
+  .brand:hover { text-decoration: none; }
+  .logo { width: 36px; height: 36px; display: block; flex: none; border-radius: 10px; overflow: hidden; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35); }
+  .logo svg { display: block; width: 100%; height: 100%; }
+  /* 36px 下按 512 设计的玻璃白键会糊成暗灰：小尺寸实例提亮白键，
+     并用不随缩放变细的描边（non-scaling-stroke）把键形勾出来 */
+  .logo .kw {
+    fill: rgba(230, 244, 247, 0.5);
+    stroke: rgba(255, 255, 255, 0.66); stroke-width: 0.9;
+    vector-effect: non-scaling-stroke;
+  }
+  .brand em { color: var(--accent); font-style: normal; font-weight: 700; }
+  .topnav { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; scrollbar-width: none; }
+  .topnav::-webkit-scrollbar { display: none; }
+  .navlink, .page-btn, .icon-btn {
+    padding: 7px 12px; border-radius: var(--radius-pill); font-size: 12.5px; white-space: nowrap;
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    transition: all var(--liquid-dur) var(--liquid-ease);
+  }
+  .navlink:hover, .navlink.active { color: var(--accent); background: var(--accent-soft); text-decoration: none; }
+  .page-btn { border-color: var(--border); color: var(--text); cursor: pointer; margin-left: auto; }
+  .topnav:not(.page-hidden) + .page-btn { margin-left: 0; }
+  .page-btn:hover, .icon-btn:hover { border-color: var(--border-strong); color: var(--accent); }
+  .topnav.page-hidden { display: none; }
+  /* 主题切换只留符号：太阳 / 月亮随当前主题显隐，文字退到 aria-label 与 title */
+  .icon-btn {
+    width: 34px; height: 34px; padding: 0; display: grid; place-items: center; flex: none;
+    border-color: var(--border); color: var(--text); cursor: pointer;
+  }
+  .icon-btn svg { width: 17px; height: 17px; display: block; }
+  :root[data-theme='dark'] .icon-moon,
+  :root[data-theme='light'] .icon-sun { display: none; }
+
+  /* 窄屏折叠目录：默认隐藏，只在 ≤900px 出现 */
+  .mnav { display: none; position: relative; }
+  .mnav > summary {
+    list-style: none; cursor: pointer; padding: 7px 12px; border-radius: var(--radius-pill);
+    border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; white-space: nowrap;
+  }
+  .mnav > summary::-webkit-details-marker { display: none; }
+  .mnav > summary::after { content: ' ▾'; }
+  .mnav[open] > summary { color: var(--accent); border-color: var(--border-strong); }
+  .mnav > nav {
+    position: absolute; right: 0; top: calc(100% + 10px); z-index: 40;
+    display: grid; gap: 2px; min-width: 196px; padding: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow);
+  }
+  .mnav > nav a, .mnav > nav button {
+    padding: 9px 11px; border-radius: 9px; font-size: 13px; text-align: left;
+    border: 0; background: transparent; color: var(--muted); cursor: pointer; font-family: inherit;
+  }
+  .mnav > nav a:hover, .mnav > nav button:hover { color: var(--accent); background: var(--accent-soft); text-decoration: none; }
+
+  /* 同页双文档：用户页从左退出，技术页从右滑入；反向亦然 */
+  .doc-viewport {
+    position: relative; max-width: var(--doc-width); margin: 18px auto 24px; padding: 0 18px;
+    overflow: hidden; transition: height var(--page-dur) var(--page-ease);
+  }
+  /* 两页叠在同一格里做左右滑动：列宽必须能被压窄（minmax(0,1fr)），
+     否则技术页里最宽的表格会把这个网格撑开，窄屏下整页被裁掉一截；
+     align-items:start 防止较短页被较长页的网格行拉高，造成大段无意义底部留空 */
+  .page-track { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .doc-page {
+    grid-area: 1 / 1; width: 100%; min-width: 0; opacity: 1; transform: translateX(0);
+    transition: transform var(--page-dur) var(--page-ease), opacity calc(var(--page-dur) * 0.8) ease;
+    will-change: transform, opacity;
+  }
+  #page-user.is-tech { transform: translateX(-100%); opacity: 0; pointer-events: none; }
+  #page-tech { transform: translateX(100%); opacity: 0; pointer-events: none; }
+  #page-tech.is-active { transform: translateX(0); opacity: 1; pointer-events: auto; }
+
+  /* 主界面 Hero：非卡片式开放布局——无底色/圆角/阴影，
+     以顶部细色条与底部细线分层，信息直接落在页面背景上 */
+  .hero {
+    position: relative; padding: 46px 8px 38px;
+    border-top: 2px solid var(--accent);
+    /* 文案在左、键盘在右，两边同一行；底部四项指标横跨整行 */
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 56px; align-items: center;
+  }
+  .hero-copy { min-width: 0; }
+  .hero::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: 0;
+    height: 1px; background: linear-gradient(90deg, var(--accent), transparent 72%);
+    opacity: 0.42;
+  }
+  .eyebrow { display: inline-block; padding: 5px 13px; border-radius: var(--radius-pill); background: var(--accent-soft); border: 1px solid var(--border-strong); color: var(--accent); font-size: 12px; letter-spacing: 1.6px; }
+  h1 { margin: 16px 0 10px; font-size: clamp(30px, 4vw, 54px); line-height: 1.14; letter-spacing: 0.8px; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { font-size: 16px; color: var(--muted); line-height: 1.78; max-width: 760px; margin: 0; }
+  .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 22px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: var(--radius-pill);
+    border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 13.5px;
+    transition: transform var(--liquid-dur) var(--spring), border-color var(--liquid-dur), background var(--liquid-dur);
+  }
+  .btn:hover { text-decoration: none; transform: translateY(-2px); border-color: var(--border-strong); }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-deep)); color: var(--accent-text); border-color: transparent; font-weight: 700; }
+  .launch-hint { display: none; font-size: 12.5px; color: var(--muted-2); }
+  .launch-hint.show { display: inline; }
+
+  /* 八度键盘示意：C–B 七个白键、五个黑键（2+3 分组）。
+     黑键挂在白键右缘的 ::after 上，天然落在两键之间的缝里，不用手算坐标。
+     琴键的回弹轴在顶端（靠黑键一侧）：真实琴键是绕后端键轴转的杠杆，顶端贴轴几乎不动、
+     前端下沉并离开视线，所以投影里只有底端变短、底边略微收窄，松开再回来。 */
+  .mini-keyboard { display: flex; align-items: flex-start; gap: 4px; height: 150px; user-select: none; }
+  .wkey {
+    position: relative; width: 36px; height: 100%; border-radius: 0 0 8px 8px;
+    background: linear-gradient(180deg, var(--white-key), color-mix(in srgb, var(--white-key) 82%, #9fb2bd));
+    border: 1px solid color-mix(in srgb, var(--border) 70%, #000 8%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+  .wkey.bl::after {
+    content: ''; position: absolute; top: 0; right: -8.5px; width: 17px; height: 63%; z-index: 3;
+    border-radius: 0 0 4px 4px; border: 1px solid color-mix(in srgb, var(--border) 55%, #000 40%);
+    background: linear-gradient(180deg, #353d47 0%, #1b1f27 62%, #080b0f 100%);
+    box-shadow: 0 2px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  .wkey.glow {
+    border-color: color-mix(in srgb, var(--accent) 78%, transparent);
+    background: linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 10%, #ffffff) 0%,
+      color-mix(in srgb, var(--accent) 46%, #ffffff) 30%,
+      var(--accent) 70%,
+      var(--accent-deep) 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 0 14px color-mix(in srgb, var(--accent) 32%, transparent);
+    transform-origin: top center;
+    animation: keyPress 3.4s cubic-bezier(0.45, 0, 0.35, 1) infinite;
+  }
+  @keyframes keyPress {
+    /* 上端与邻键同高不动，底端变短并收出一点点倒梯形；透视距离与角度按杠杆关系定 */
+    0%, 12%, 86%, 100% { transform: perspective(32.7vh) rotateX(0deg); }
+    38%, 58% { transform: perspective(32.7vh) rotateX(-1.85deg); }
+  }  /* 4 项指标用 4 列网格，宽屏一行 4 个、窄屏 2×2，避免出现 3+1 的不对称 */
+  .hero-meta {
+    grid-column: 1 / -1;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 32px;
+    margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--border);
+  }
+  .hero-meta span { font-size: 13px; color: var(--muted); }
+  .hero-meta strong { display: block; font-size: 22px; color: var(--text); line-height: 1.2; }
+
+  section.doc { margin-top: 26px; }
+  .tech-intro { padding: 4px 2px 22px; border-bottom: 1px solid var(--border); }
+  section.doc > h2, .tech-intro > h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: 0.5px; }
+  .sec-sub { margin: 0 0 18px; color: var(--muted); font-size: 13.5px; }
+  h3 { margin: 24px 0 10px; font-size: 15px; color: var(--accent); }
+  /* 更新日志：条目压到正文之下——版本号像戳记，正文与列表同字号同灰度，
+     粗体只做类目标签，不再用亮色和字号抢注意力 */
+  #changelog h3 {
+    margin: 20px 0 6px; font-family: var(--font-mono); font-size: 12.5px; font-weight: 600;
+    letter-spacing: 0.9px; color: var(--muted-2);
+  }
+  #changelog ul { margin: 0; padding-left: 19px; }
+  #changelog li {
+    margin: 0 0 7px; font-size: 13.5px; line-height: 1.72; color: var(--muted);
+  }
+  #changelog li:last-child { margin-bottom: 0; }
+  #changelog li::marker { color: var(--muted-2); font-size: 11px; }
+  #changelog li strong { font-weight: 600; color: var(--muted-2); }
+  p { line-height: 1.75; color: var(--muted); font-size: 14px; }
+  /* 特性 / 技术分组：杂志式「顶部细线 + 标题」分组，不用逐块卡片底——
+     同级分组固定为 3 列，内容按 6 项组织，形成 3×2 的对称网格 */
+  .feature-grid, .card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 32px; }
+  .feature, .card { border-top: 1px solid var(--border); padding: 14px 0 10px; }
+  .feature h4, .card h4 { margin: 0 0 8px; font-size: 14.5px; color: var(--accent); }
+  .feature p, .card p { margin: 0; font-size: 13px; }
+  .card.featured { border-top-color: var(--accent); }
+  .badge-new {
+    display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: var(--radius-pill);
+    font-size: 10px; font-weight: 700; letter-spacing: 0.4px; vertical-align: middle;
+    color: var(--accent-text); background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+  }
+
+  ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; }  ol.steps li {
+    counter-increment: step; display: flex; gap: 14px; align-items: flex-start;
+    padding: 14px 2px; border-bottom: 1px solid var(--border);
+  }
+  ol.steps li:last-child { border-bottom: none; }
+  ol.steps li::before {
+    content: counter(step); flex: none; width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center;
+    background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 800;
+  }
+  ol.steps p { margin: 2px 0 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  /* 窄屏表格自己横向滚，不把整页撑宽 */
+  @media (max-width: 900px) {
+    #page-tech table { display: block; width: 100%; overflow-x: auto; }
+    #page-tech th, #page-tech td { word-break: break-word; }
+  }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--accent); font-weight: 700; font-size: 12.5px; letter-spacing: 0.4px; }
+  td { color: var(--muted); }
+  tr:last-child td { border-bottom: none; }
+  pre {
+    margin: 12px 0 0; padding: 16px 18px; border-radius: var(--radius-md);
+    background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border); overflow-x: auto;
+    font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; color: var(--text);
+  }
+  :root[data-theme='light'] pre { background: rgba(15, 70, 76, 0.06); }
+  .callout { margin-top: 18px; padding: 16px 18px; border-radius: var(--radius-md); background: var(--accent-soft); color: var(--muted); font-size: 13px; line-height: 1.7; }
+  .callout strong { color: var(--text); }
+  footer { max-width: var(--doc-width); margin: 0 auto; padding: 0 18px 20px; text-align: center; color: var(--muted-2); font-size: 12.5px; }
+
+  @media (max-width: 900px) {
+    .topnav { display: none; }
+    .mnav { display: block; margin-left: auto; }
+    .hero { grid-template-columns: minmax(0, 1fr); column-gap: 0; }
+    .mini-keyboard { justify-self: end; height: 118px; margin-top: 24px; width: auto; }
+    .wkey { width: 28px; }
+    .wkey.bl::after { right: -7px; width: 14px; }
+    .hero { padding: 34px 8px 28px; }
+    /* 6 项在 2 列下形成 3×2，仍保持对称；到 620px 再降为单列 */
+    .feature-grid, .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    /* 技术实现为 9 项：2 列会留下 1 个孤项破相，窄屏仍守 3×3 */
+    .card-grid.tech-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 20px; }
+    .card-grid.tech-grid .card p { font-size: 12px; }
+  }
+  @media (max-width: 620px) {
+    .topbar { padding: 10px 12px; }
+    .brand em { display: none; }
+    .page-btn { display: none; }
+    .hero-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .feature-grid, .card-grid, .card-grid.tech-grid { grid-template-columns: 1fr; }
+  }
+  /* 桌面宽屏（16:9 / 16:10）：容器随视口展开，留白与字阶同步放大，
+     保持开放排版与 3 列网格，不让内容挤在中轴一窄条里 */
+  @media (min-width: 1200px) {
+    :root { --doc-width: min(90vw, 1560px); }
+    .doc-viewport { margin-top: 22px; }
+    .hero { column-gap: 72px; padding: 52px 8px 42px; }
+    .lead { max-width: 880px; font-size: 16.5px; }
+    .feature-grid, .card-grid { gap: 8px 44px; }
+    .feature p, .card p { font-size: 13.5px; }
+    .hero-meta { gap: 22px 48px; }
+    .hero-meta strong { font-size: 25px; }
+    section.doc { margin-top: 34px; }
+  }
+  @media (min-width: 1600px) {
+    :root { --doc-width: min(90vw, 1760px); }
+    .topbar { padding: 14px 24px; }
+    .doc-viewport, footer { padding-left: 24px; padding-right: 24px; }
+    .mini-keyboard { height: 170px; }
+    .wkey { width: 42px; }
+    .wkey.bl::after { right: -10px; width: 20px; }
+    .feature-grid, .card-grid { gap: 10px 56px; }
+    .feature h4, .card h4 { font-size: 15.5px; }
+    .feature p, .card p, p { font-size: 14px; }
+    section.doc > h2, .tech-intro > h2 { font-size: 24px; }
+    .sec-sub { font-size: 14.5px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .wkey.glow { animation: none; }
+    .doc-page, .doc-viewport { transition-duration: 1ms; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#top">
+    <span class="logo" aria-hidden="true"><svg class="brand-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>        <clipPath id="dx7KeyClip">
+      <rect x="260" y="112" width="70" height="288" rx="16" />
+    </clipPath>
+
+    <!-- 有色玻璃块：左上受光、右下沉色（与全站 135° 玻璃高光同向） -->
+    <linearGradient id="dx7KeyGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8ff8fc" stop-opacity="0.94" />
+      <stop offset="26%" stop-color="#2ad9df" stop-opacity="0.9" />
+      <stop offset="64%" stop-color="#079da4" stop-opacity="0.86" />
+      <stop offset="100%" stop-color="#005e64" stop-opacity="0.94" />
+    </linearGradient>
+
+    <linearGradient id="dx7Caustic" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.38" />
+      <stop offset="16%" stop-color="#ffffff" stop-opacity="0.1" />
+      <stop offset="38%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- 玻璃表面斜向反光带 -->
+    <linearGradient id="dx7Reflection" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="38%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="46%" stop-color="#ffffff" stop-opacity="0.3" />
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="dx7KeyRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+      <stop offset="22%" stop-color="#c9fdff" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#14c8ce" stop-opacity="0.18" />
+      <stop offset="78%" stop-color="#7de4e8" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.84" />
+    </linearGradient>
+<clipPath id="squircleClip">
+      <path d="M 152 24 H 360 C 446 24 488 66 488 152 V 360 C 488 446 446 488 360 488 H 152 C 66 488 24 446 24 360 V 152 C 24 66 66 24 152 24 Z" />
+    </clipPath>
+    <linearGradient id="baseBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#192128" />
+      <stop offset="55%" stop-color="#10141a" />
+      <stop offset="100%" stop-color="#090c10" />
+    </linearGradient>    <radialGradient id="cyanAmbient" cx="58%" cy="54%" r="48%">
+      <stop offset="0%" stop-color="#14c8ce" stop-opacity="0.34" />
+      <stop offset="35%" stop-color="#0e9aa0" stop-opacity="0.16" />
+      <stop offset="70%" stop-color="#008f95" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#008f95" stop-opacity="0" />
+    </radialGradient>    <radialGradient id="topLeftAmbient" cx="18%" cy="15%" r="55%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>    <linearGradient id="outerRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.46" />
+      <stop offset="22%" stop-color="#7de4e8" stop-opacity="0.22" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="80%" stop-color="#14c8ce" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.32" />
+    </linearGradient>    <linearGradient id="whiteKeyGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
+      <stop offset="48%" stop-color="#e6f2f5" stop-opacity="0.13" />
+      <stop offset="100%" stop-color="#b8ccd4" stop-opacity="0.08" />
+    </linearGradient>    <linearGradient id="whiteKeyRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.65" />
+      <stop offset="30%" stop-color="#ffffff" stop-opacity="0.20" />
+      <stop offset="65%" stop-color="#ffffff" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.28" />
+    </linearGradient>    <linearGradient id="blackKeyGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#323c48" stop-opacity="0.85" />
+      <stop offset="45%" stop-color="#181d25" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#0b0e13" stop-opacity="0.92" />
+    </linearGradient>    <linearGradient id="blackKeyRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42" />
+      <stop offset="30%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="70%" stop-color="#ffffff" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#14c8ce" stop-opacity="0.24" />
+    </linearGradient>    <filter id="blackKeyShadow" x="-25%" y="-20%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#05080c" flood-opacity="0.24" />
+    </filter>    <linearGradient id="domeSheen" x1="0%" y1="0%" x2="65%" y2="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.11" />
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>  <g clip-path="url(#squircleClip)">
+    <rect x="24" y="24" width="464" height="464" fill="url(#baseBg)" />
+    <rect x="24" y="24" width="464" height="464" fill="url(#topLeftAmbient)" />
+    <rect x="24" y="24" width="464" height="464" fill="url(#cyanAmbient)" />    <g>
+      <rect x="104" y="112" width="70" height="288" rx="16" class="kw" fill="url(#whiteKeyGlass)" stroke="url(#whiteKeyRim)" stroke-width="2" />
+      <path d="M 118 114 H 160" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" />      <rect x="182" y="112" width="70" height="288" rx="16" class="kw" fill="url(#whiteKeyGlass)" stroke="url(#whiteKeyRim)" stroke-width="2" />
+      <path d="M 196 114 H 238" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" />      <rect x="338" y="112" width="70" height="288" rx="16" class="kw" fill="url(#whiteKeyGlass)" stroke="url(#whiteKeyRim)" stroke-width="2" />
+      <path d="M 352 114 H 394" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round" />
+    </g>    <g>
+      <g clip-path="url(#dx7KeyClip)">
+        <rect x="260" y="112" width="70" height="288" fill="url(#dx7KeyGlass)" />
+        <rect x="260" y="112" width="70" height="288" fill="url(#dx7Caustic)" />
+        <rect x="260" y="112" width="70" height="288" fill="url(#dx7Reflection)" />
+      </g>
+      <rect x="260" y="112" width="70" height="288" rx="16" fill="none" stroke="url(#dx7KeyRim)" stroke-width="2.2" />
+      <path d="M 274 115 H 304" stroke="#ffffff" stroke-opacity="0.72" stroke-width="2" stroke-linecap="round" />
+    </g>    <g filter="url(#blackKeyShadow)">
+      <rect x="156" y="110" width="44" height="172" rx="12" fill="url(#blackKeyGlass)" stroke="url(#blackKeyRim)" stroke-width="1.8" />
+      <path d="M 167 112.5 H 189" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.8" stroke-linecap="round" />      <rect x="312" y="110" width="44" height="172" rx="12" fill="url(#blackKeyGlass)" stroke="url(#blackKeyRim)" stroke-width="1.8" />
+      <path d="M 323 112.5 H 345" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.8" stroke-linecap="round" />
+    </g>    <path d="M 24 24 H 488 V 195 Q 256 255 24 175 Z" fill="url(#domeSheen)" />
+  </g>  <path d="M 152 24 H 360 C 446 24 488 66 488 152 V 360 C 488 446 446 488 360 488 H 152 C 66 488 24 446 24 360 V 152 C 24 66 66 24 152 24 Z" fill="none" stroke="url(#outerRim)" stroke-width="3" />
+</svg></span>
+    ChordFlow <em>和弦训练器</em>
+  </a>
+  <!-- 窄屏顶栏放不下横向锚点，折叠成「目录」；宽屏隐藏 -->
+  <details class="mnav" id="mnav">
+    <summary>目录</summary>
+    <nav>
+      <a href="#start">快速开始</a>
+      <a href="#modes">玩法</a>
+      <a href="#value">练什么</a>
+      <a href="#timbre">音色</a>
+      <a href="#route">默认与成长</a>
+      <a href="#data">数据与授权</a>
+      <a href="#changelog">更新日志</a>
+      <button type="button" class="mnav-tech" id="mnavTech">技术参考（开发者）→</button>
+    </nav>
+  </details>
+  <nav class="topnav" id="topnav">
+    <a class="navlink" href="#start">快速开始</a>
+    <a class="navlink" href="#modes">玩法</a>
+    <a class="navlink" href="#value">练什么</a>
+    <a class="navlink" href="#timbre">音色</a>
+    <a class="navlink" href="#route">默认与成长</a>
+    <a class="navlink" href="#data">数据与授权</a>
+    <a class="navlink" href="#changelog">更新日志</a>
+  </nav>
+  <button class="page-btn" id="techToggle" type="button">技术参考（开发者）→</button>
+  <button class="icon-btn" id="themeToggle" type="button" aria-label="切换日间主题" title="切换日间主题">
+    <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+    <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+  </button>
+</header>
+
+<div class="doc-viewport" id="docViewport">
+  <div class="page-track">
+
+    <!-- ============ 用户说明页 ============ -->
+    <div class="doc-page" id="page-user">
+      <section id="top" class="hero">
+        <div class="hero-copy">
+          <span class="eyebrow">LOCAL · OFFLINE · YOUR MIDI</span>
+          <h1>把好听的和弦<em>据为己有</em></h1>
+          <p class="lead">不假思索的肌肉记忆，探索最个人的和弦进行。<br/>刚有键盘，想弹流行与 R&amp;B 的伴奏和弦，却不知道先练哪几个？ChordFlow 是本地离线的 MIDI 陪练：不用账号，不排课表，不打分；先认音、再找手型、串成进行，最后回到一首自己喜欢的歌。</p>
+          <div class="hero-actions">
+            <a class="btn primary" id="open-app" href="index.html">打开训练器 →</a>
+            <a class="btn" href="#modes">看看能练什么</a>
+            <span class="launch-hint" id="launchHint">网页版请先运行 start.bat / start.command，再打开本地地址。</span>
+          </div>
+        </div>
+        <div class="mini-keyboard" aria-hidden="true">
+          <span class="wkey bl"></span><span class="wkey bl"></span><span class="wkey glow"></span><span class="wkey bl"></span><span class="wkey bl"></span><span class="wkey bl"></span><span class="wkey"></span>
+        </div>
+        <div class="hero-meta">
+          <span><strong>不用识谱</strong>也能开始</span>
+          <span><strong>从认音</strong>到成歌</span>
+          <span><strong>手型与听感</strong>一起练</span>
+          <span><strong>本地</strong>离线运行</span>
+        </div>
+      </section>
+
+      <section id="start" class="doc">
+        <h2>快速开始</h2>
+        <p class="sec-sub">从打开程序到第一次有效练习，几步就好。</p>
+
+        <h3>Windows 桌面版</h3>
+        <ol class="steps">
+          <li><p>双击 <code>ChordFlow.exe</code>，不需要 Node.js 或本地服务器。</p></li>
+          <li><p>点一下窗口唤醒声音，插上 MIDI 键盘（支持热插拔）；没有键盘也能用标好键位的电脑键盘先练。</p></li>
+        </ol>
+
+        <h3>macOS / 网页版</h3>
+        <ol class="steps">
+          <li><p>macOS 双击程序坞里的 ChordFlow，或双击 <code>start.command</code>；Windows 走源码时双击 <code>start.bat</code>。脚本会检查并启动本地服务，只需 Node.js 18+（M 系列芯片请装 arm64 版）。</p></li>
+          <li><p>用 Chrome / Edge 打开本地地址，点页面激活声音即可开始。</p></li>
+        </ol>
+
+        <h3>常见问题</h3>
+        <table>
+          <thead><tr><th>现象</th><th>这样处理</th></tr></thead>
+          <tbody>
+            <tr><td>没有声音</td><td>再点一下窗口激活音频，并检查右上角输出设备。</td></tr>
+            <tr><td>MIDI 键盘没反应</td><td>先插键盘再打开应用，换 USB 口或数据线；网页版请用 Chrome / Edge。</td></tr>
+            <tr><td>双击 exe 没反应</td><td>确认 <code>ChordFlow.exe</code> 与 <code>resources</code> 在同一目录；系统拦截时选「更多信息 → 仍要运行」。</td></tr>
+            <tr><td>判定或音域不对</td><td>切到宽松判定，检查键数视图与八度偏移，保持「根音兜底」开启。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="modes" class="doc">
+        <h2>从任何一扇门进去</h2>
+        <p class="sec-sub">顺序不必守，哪扇门顺手就从哪扇进。练到意犹未尽时，智能的「猜」会顺着你刚弹的东西，把这一门接到下一门。</p>
+        <div class="card-grid">
+          <div class="card"><h4>自由弹奏 · 认音</h4><p>随手弹，单音报音名，三音以上按和声段报和弦名与转位；够稳就「猜」你的弹法，递一步去巩固，riff 还能直接存成进行。</p></div>
+          <div class="card"><h4>单和弦 · 找手型</h4><p>同根音换色彩、守住色彩走十二调、同和弦换排列；弹过头时「猜」会问要不要听听它能去哪，点一下先播一遍。</p></div>
+          <div class="card"><h4>和弦进行 · 串成流动</h4><p>弹对、松手才走，下一和弦虚线预告；切换瞬间的残音不计错，想跟拍就开节拍器。</p></div>
+          <div class="card"><h4>识谱练习 · 学会读谱</h4><p>真五线谱，当前音留在画面中央，长短用颜色提示；难句可反复磨、可设小节重复，弹对就继续。</p></div>
+          <div class="card featured"><h4>跟弹练习 · 弹成一首歌</h4><p>导入自己的 MIDI 或先试内置示例，自动分手、逐音着色，圈住卡住的小节反复磨；暂停时目标音留在原处。</p></div>
+          <div class="card"><h4>定制和弦进行 · 写下走向</h4><p>自己编的走向，或自由弹奏里「猜」出的 riff，都能存进曲库，可导出、分享，下次打开还是原样。</p></div>
+        </div>
+        <div class="callout"><strong>「猜」是串起各模式的暗线：</strong>自由弹奏认出和弦 → 进单和弦并自动定好档位与起点；单和弦练过头 → 进包含它的进行并先播一遍；弹出 riff → 直接存成一条进行。默认开启，可在配置里关掉。</div>
+      </section>
+
+      <section id="value" class="doc">
+        <h2>你会练到什么</h2>
+        <p class="sec-sub">练的不是孤立的音，是手型、流动，和最后那首自己喜欢的歌。</p>
+        <div class="feature-grid">
+          <div class="feature"><h4>手指认得键</h4><p>左右手分色、键上标指法；拇指避黑键、跨度大时怎么换把，都替你想过。</p></div>
+          <div class="feature"><h4>和弦成了手型</h4><p>按色彩轮换，听熟明亮、忧郁与悬而未决；弹够遍数再换题，听到色彩手就到位。</p></div>
+          <div class="feature"><h4>和弦连成一条河</h4><p>声部平滑连接，不跳来跳去；错得多就拆成分解练习，跟着光圈走一遍再松开。</p></div>
+          <div class="feature"><h4>看得懂谱，弹得出长短</h4><p>当前音居中，早了、晚了、久了用颜色直接说；整段顺下来才往前走。</p></div>
+          <div class="feature"><h4>把歌弹下来</h4><p>挑出声部、左右手分开磨再合；圈出卡住的小节反复过，预备拍带你稳稳进歌。</p></div>
+          <div class="feature"><h4>看得见自己的进步</h4><p>今日报告指出哪些变稳、哪些还薄；第二天从最薄弱处接着练。</p></div>
+        </div>
+      </section>
+
+      <section id="timbre" class="doc">
+        <h2>挑一个你听着舒服的声音</h2>
+        <p class="sec-sub">在「配置 → 音色与手感」里换，随时能换，练琴的人不用记这些名字，听哪个顺耳就用哪个。</p>
+        <div class="feature-grid">
+          <div class="feature"><h4>采样电钢 · 默认</h4><p>轻弹温润，重击带点金属脾气。最像真琴的一档，日常练和弦、练手上的轻重，从它开始最稳。</p></div>
+          <div class="feature"><h4>FM 电钢</h4><p>亮，带铃铛味，很八〇年代。想弹 City Pop 那种金属质感，或者想让和弦更抓耳，换它。</p></div>
+          <div class="feature"><h4>模拟电钢</h4><p>暖、软、微微发糊，铺底刚好。弹 R&amp;B、Neo-Soul 的和弦时，它待在后面不抢旋律。</p></div>
+          <div class="feature"><h4>合成铜管</h4><p>一开口就亮，撑和弦很在行。短促、有力，适合抓耳的点缀，不适合慢慢铺底。</p></div>
+          <div class="feature"><h4>正弦波</h4><p>干净得没脾气，练耳朵正好。泛音少，听和弦色彩最清楚；想专练听觉，用它配上盲听。</p></div>
+          <div class="feature"><h4>音色与力度</h4><p>五款音色都随力度变：轻弹收暗收轻，重击才亮起来；手上多少力，耳朵都听得见。</p></div>
+        </div>
+      </section>
+
+      <section id="route" class="doc">
+        <h2>默认与成长</h2>
+        <p class="sec-sub">没有必须走完的课表。下面只是它默认替你想到的事，和练着练着会出现的路标。</p>
+
+        <div class="feature-grid">
+          <div class="feature"><h4>判定先兜住你</h4><p>音域、八度不够先算数；想较真可在配置里调严格。</p></div>
+          <div class="feature"><h4>新手池干净</h4><p>只出基础三和弦，不拿斜杠低音与变化音为难你。</p></div>
+          <div class="feature"><h4>弹错不吼你</h4><p>先标红，连续打结才陪你做分解练习；换和弦有短暂宽容期。</p></div>
+          <div class="feature"><h4>节拍器默认不响</h4><p>不催你起拍；首次进进行会轻轻提醒「可以跟拍」，不替你打拍。</p></div>
+          <div class="feature"><h4>打卡与路标</h4><p>完整练一轮算一次打卡；连着回来会解锁新进行，路线只提示、不锁门。</p></div>
+          <div class="feature"><h4>它会递个台阶</h4><p>一个和弦练过头，它会问要不要听听这声音能去哪；想安静练，关掉就行。</p></div>
+        </div>
+      </section>
+
+      <section id="data" class="doc">
+        <h2>数据与授权</h2>
+        <p>完全本地运行，没有账号，也不上传练习数据。配置和记录存在当前浏览器；换设备或清数据前，请导出自建进行备份。跟弹曲子只在本机解析。</p>
+        <p>采样电钢、FM 电钢来自公开采样库，其余三款由程序现场合成。<strong>采样电钢</strong>取自 jRhodes3d（1977 Fender Rhodes Mark I Stage 73 实录，CC BY-NC 4.0，署名 Jeff Learman，仅限非商业使用）；<strong>FM 电钢</strong>取自 FreePats 的 FM Piano 1（CC0 1.0）。采样供本地非商业练习，重新打包成商业音源需另行取得授权。</p>
+      </section>
+
+      <section id="changelog" class="doc">
+        <h2>更新日志</h2>
+        <p>当前版本 <strong>v2.13.0</strong>。这里只留转折点，逐条变更见仓库根目录的 <code>CHANGELOG.md</code>。</p>
+        <h3>v2.13.0 · 进行节奏补上上行、下行滚奏，琶音按常用指法重做</h3>
+        <ul>
+          <li>定制和弦进行的节奏型新增「上行滚奏 / 下行滚奏」（`rollUp` / `rollDown`）：按音高顺序错开起音，上行由低到高、下行由高到低；添加和弦与逐和弦编辑都能选，分享码与导入导出一并支持，旧版键名自动迁移。</li>
+          <li>自由弹奏的错音容错：中途误触后继续弹对，孤立错音会按支撑度被剔除，不污染和弦名称与型态；重弹对整组时会桥接回同一和弦，不留下假延伸段。</li>
+          <li>三种琶音改按吉他常用分解指法：四分 p-i-m-a、八分 53231323、十六分轮指式回落；低音落在每轮起点，音间留响，不再机械折返。</li>
+          <li>R&B 与 J-Pop 曲库各精选 3 条改为滚奏节奏：摩城阶梯上行、现代卧室灵魂律动、阳光福音四一进行，以及王道进行、动漫副歌高燃进行、借用降六级降七级攀升，逐和弦上行 / 下行滚奏交替。</li>
+          <li>运行链路升级：桌面壳直接以本地 Node 静态托管构建产物，采样收成整包加索引一次加载，练习进度与 MIDI 选段自动落盘到本机，并补齐检测与视觉几何的离线检查。</li>
+        </ul>
+        <h3>v2.12.0 · 当前和弦换成横向轮播带，按键不再连累别处</h3>
+        <ul>
+          <li>进行视图一屏三格「上一个 / 当前 / 下一个」，整条带横向滚一格；当前格居中并用族色文字光晕做主次，邻格压暗。开节拍器时换和弦预告提前到倒数第二拍。</li>
+          <li>单和弦视图按键时字母原地不动、只提亮；背景噪点挪到晕染之上，不再有色彩断层。</li>
+          <li>图标去掉过头光泽与白线、圆角按系统比例收小；琴键按下按杠杆重做，上端不动、底端缩短 1.7%。</li>
+        </ul>
+        <h3>v2.11.0 · 配置更好找，外接声卡也有一档“稳定”缓冲</h3>
+        <ul>
+          <li>配置面板按使用场景分组，英文入口改为 Configure；新增「音频缓冲」两档，外接声卡爆音时切到「稳定」并刷新。</li>
+          <li>「猜」提示统一为轻玻璃胶囊：两种入口共用底色、按钮与贴底消退线，自由弹奏时沿窗口水平中轴线居中；按钮样式不再牵连单和弦反馈行。</li>
+          <li>说明页收紧重复文案与底部留空，亮暗模式切换改为日月符号，琴键按下改为顶端为轴、底端轻微下沉，主程序同步采用同一动效；六扇门简介改为以「猜」串联各模式，并适配 16:9 / 16:10 宽屏展开布局。</li>
+          <li>主标语改为「把好听的和弦据为己有 · 不假思索的肌肉记忆」与「探索最个人的和弦进行」。</li>
+        </ul>
+        <h3>v2.10.0 · 猜到的和弦可以直接按档位练</h3>
+        <ul>
+          <li>点「练习这个和弦」同时切好难度档与起点，取能装下它的最低一档；挂留至少从中等开始。</li>
+          <li>缩放改为 80 / 100 / 115 / 130%，亮模式下族色作文字与细条时自动压深，白底不再发虚。</li>
+        </ul>
+        <h3>v2.9.0 · 自由弹奏的「猜」按和声段认</h3>
+        <ul>
+          <li>换和弦即切段，短促经过音不再与按住的音等权；识别不准会明说并给备选读法。</li>
+          <li>提示随弹法说话，riff 能收到几个和弦时可直接存成进行；关闭提示只压制当前段。</li>
+        </ul>
+        <h3>v2.8.8 · 首次点击不再白点</h3>
+        <p>开机先记手势、启动完成后补解锁；macOS 切换输出设备或休眠唤醒后音频恢复超时也能重试，不再只能刷新页面。</p>
+        <h3>v2.8.7 · 字体更厚实，语言包升级 v2</h3>
+        <p>西文与数字换用更浑厚的人文无衬线；语言码统一为 chs / en，自定义语言包升级为符号键 v2；下一和弦虚线预告弹对即亮。</p>
+        <h3>v2.8.5–v2.8.6 · 曲库听感收敛</h3>
+        <p>内置进行收敛为「稳定柱式 + 四分展开」及四种互斥节奏模式，去掉碎片化切分；和弦、力度起伏与重音不变。</p>
+        <h3>v2.8.2 · 钢琴卷帘与跟弹逐音判定</h3>
+        <p>自由弹奏换成钢琴卷帘，跟弹加上逐音着色、自动分手、暂停续播与内置示例《冬日絮语》。</p>
+        <h3>v2.8 · 快反应有了秒表和退路</h3>
+        <p>题面上屏起表，首音停表；超时记一次薄弱并做一遍分解练习，不淘汰。</p>
+        <h3>v2.7 · 换和弦手感与分发</h3>
+        <p>换和弦改为旧色收走、新色按音高立起；修好先开程序再插 MIDI 的热插拔与黑控制台窗口，分发收敛为单个 exe。</p>
+        <h3>v2.5 · 曲库成形</h3>
+        <p>57 条进行配好逐和弦节奏与力度线；八族收成六族，补齐专家品质与六色配色。</p>
+        <h3>v2.4 · 练法立起来</h3>
+        <p>识谱加入小节重复与容错；单和弦支持多选色彩族，四大练法定名。</p>
+        <h3>v2.3 · 五种模式拼齐</h3>
+        <p>单和弦、和弦进行、识谱、跟弹、自由弹奏五种模式，本地 MIDI、五款音色、报告与打卡、中英双语；Windows 免安装版。</p>
+        <h3>v0.1–v0.5 · 起家</h3>
+        <p>从三种基础玩法起步，依次补上识谱、多款电钢与随力度变化的亮度映射。</p>
+      </section>
+    </div>
+
+    <!-- ============ 技术参考页 ============ -->
+    <div class="doc-page" id="page-tech" aria-hidden="true">
+      <section class="tech-intro">
+        <span class="eyebrow">DEVELOPER REFERENCE</span>
+        <h2>内部实现速查</h2>
+        <p class="lead">本页供开发与维护使用，记录模块职责、关键实现、功能规格编号与构建命令。通用开发、编译、验证规范及每次改代码必走清单统一见 <code>docs/开发编译规范.md</code>；面向练琴用户的说明请返回使用说明。</p>
+      </section>
+
+      <section class="doc">
+        <h2>模块地图</h2>
+        <table>
+          <thead><tr><th>文件</th><th>职责</th></tr></thead>
+          <tbody>
+            <tr><td><code>src/main.ts</code></td><td>入口，挂载调试对象 <code>__trainer</code>。</td></tr>
+            <tr><td><code>src/app.ts</code></td><td>模式编排、判定、惩罚、换题、计时、报告、编辑器。</td></tr>
+            <tr><td><code>src/audio.ts</code></td><td>声音引擎、七个声像档位、主音色链、五款音色、节拍调度、输出设备切换。</td></tr>
+            <tr><td><code>src/nativeSynth.ts</code></td><td><code>NativeWavetableSynth</code>：模拟电钢 / 合成铜管 / 正弦波三款原生合成音色的分音表、力度映射、每声部滤波与释音。</td></tr>
+            <tr><td><code>src/drums.ts</code> / <code>src/metronome.ts</code></td><td>合成鼓组与节拍律型数据。</td></tr>
+            <tr><td><code>src/midi.ts</code> / <code>src/keyboard.ts</code></td><td>MIDI 接入与虚拟钢琴。</td></tr>
+            <tr><td><code>src/voicing.ts</code> / <code>src/theory.ts</code></td><td>和弦构建、五种手型枚举、平滑声部连接、指法规则与按度数拼写变化音。</td></tr>
+            <tr><td><code>src/chordCatalog.ts</code> / <code>src/chordDetect.ts</code></td><td>quality / 色彩族 / 难度档单一来源；按键反推给出置信度与备选读法。</td></tr>
+            <tr><td><code>src/freeDetect.ts</code></td><td>自由弹奏分段识别引擎：onset 分组、和声分段、弹奏型态、调性估计与拼写；回归见 <code>check-free-detect</code>。</td></tr>
+            <tr><td><code>src/rangeFallback.ts</code></td><td>音域兜底策略。</td></tr>
+            <tr><td><code>src/stats.ts</code> / <code>src/state.ts</code></td><td>统计与状态持久化。</td></tr>
+            <tr><td><code>src/libraryShare.ts</code> / <code>src/shareCodec.ts</code> / <code>src/i18n.ts</code></td><td>和弦进行分享、二进制编解码与本地化。</td></tr>
+            <tr><td><code>src/settings/schema.ts</code></td><td>配置面板声明式 schema：音色、键盘、判定等分组的控件、提示文案与读写。</td></tr>
+            <tr><td><code>src/dynamics.ts</code></td><td>力度记号、情感轮廓与和声功能推导（→ 归一化 velocity）。</td></tr>
+            <tr><td><code>src/views/reportView.ts</code> / <code>src/views/editorView.ts</code></td><td>报告；编辑器按色彩族分组选 quality、逐条管理拍号 / 拍数 / 节奏型 / 记谱力度与曲库导入导出。</td></tr>
+            <tr><td><code>src/views/scoreView.ts</code> / <code>src/views/scoreParser.ts</code></td><td>识谱练习模式：VexFlow 固定谱面渲染 + MusicXML 解析 + 横向状态条按键与时值反馈。</td></tr>
+            <tr><td><code>src/views/followView.ts</code> / <code>src/views/midiSong.ts</code></td><td>MIDI 跟弹：SMF 解析、轨道选择、拆左右手、A/B 循环、预备拍、变速与节拍对齐。</td></tr>
+            <tr><td><code>src/views/pianoRoll.ts</code></td><td>自由弹奏的钢琴卷帘（音高 × 时值、三层主题色浓度、按住光晕）。</td></tr>
+            <tr><td><code>src/layoutMotion.ts</code></td><td>顶栏布局位移动画（FLIP）。</td></tr>
+            <tr><td><code>src/styles.css</code> / <code>index.html</code></td><td>样式与页面骨架。</td></tr>
+            <tr><td><code>src/data/progressions.ts</code></td><td>内置与隐藏进行数据。</td></tr>
+            <tr><td><code>src/constants.ts</code></td><td>冻结的判定窗口与 BPM 硬限制，唯一 <code>clampBpm()</code> 入口。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="doc">
+        <h2>技术实现</h2>
+        <div class="card-grid tech-grid">
+          <div class="card"><h4>声音引擎</h4><p>乐器先经七档等功率声像，再汇入 <code>Distortion → lowpass → lowshelf → Chorus → Compressor → Meter → Limiter</code>；两款采样电钢在解锁时一次性解码，由 <code>VelocityLayeredSampler</code> 按力度路由；三款合成音色由 <code>NativeWavetableSynth</code> 懒加载，单档最多 16 声部，鼓组走独立母线。</p></div>
+          <div class="card"><h4>节拍与鼓组</h4><p>25ms 轮询 + 0.12s 前瞻调度，基于 <code>AudioContext.currentTime</code>；五种类型 <code>off / tick / neoSoul / fourFloor / trap</code>。鼓声为 Web Audio 合成，不参与判定；演示排程记录绝对拍点，途中起拍向前对齐下一拍，覆盖拍号与循环边界。</p></div>
+          <div class="card"><h4>MIDI 输入</h4><p><code>navigator.requestMIDIAccess({ sysex: false })</code>；<code>onstatechange</code> 处理热插拔；USB 与蓝牙重复消息按端口名和时间窗去重；设备名正则解析键数。控制台可见 <code>[MIDI] 音名(音号)</code> 日志。</p></div>
+          <div class="card"><h4>判定与反馈</h4><p>检测窗口固定为 <strong>50ms 聚合 + 100ms 保持 = 150ms</strong>，定义于冻结的 <code>DETECTION_WINDOW</code>：50ms 聚合后比对音级集合或绝对 MIDI 数组，达标再按住 100ms 才真正记为达成；聚合期内任何新键事件都会重置保持计时。引导练习按音级升序逐音进行，任意八度认可；弹错后进入分解练习，稳定弹对后回到正常判定。</p></div>
+          <div class="card"><h4>BPM 硬限制</h4><p>上限锁定 <strong>160</strong>、下限 40，定义于 <code>src/constants.ts</code> 的 <code>BPM_LIMIT</code>（<code>Object.freeze</code> + <code>as const</code>）。全项目只经 <code>clampBpm()</code> 收敛输入：设置、自动提速、状态恢复、分享导入、滑块与数字输入框共用同一来源，运行期无法调高上限。依据：150ms 判定链须落在单拍内，4/4 单拍 <code>60000/BPM</code> ms，临界 <code>60000/150 = 400 BPM</code>；160 BPM 时单拍 375ms，判定链占 40%、余量 225ms，余量充分。分母为 8 的拍号单拍减半，理论临界约 200 BPM，仍高于 160；内置曲库均为 4/4。</p></div>
+          <div class="card"><h4>和弦与音域</h4><p><code>genVoicings()</code> 枚举密集、开放（drop-2）、骨架、无根、转位 1 五种手型；九 / 十一 / 十三默认无根音排列，斜杠低音补根音并避二度撞音。左手五音服从品质，指法遵循力量优先、拇指避黑键、跨度可达；<code>voiceLead</code> 取最小移动距离，越界依次尝试 <code>foldRoot / foldAll / invert / omitRoot</code>。</p></div>
+          <div class="card"><h4>MIDI 跟弹</h4><p><code>parseMidiFile()</code> 解析 SMF format 0 / 1，保留 tempo map 与拍号，提取曲名、歌手与建议 BPM；25ms 轮询 + 0.16s 前瞻调度，基于 <code>AudioContext</code> 排程。轨道可全选或自选至少两条，按分界音拆左右手，A/B 循环沿用同一时间轴；速度滑块 50%~125%，勾选「跟随节拍器」锁定顶栏 BPM。</p></div>
+          <div class="card"><h4>跟弹的节拍对齐</h4><p>跟弹起播前读取 <code>nextMetronomeBeatTime()</code>：节拍器正在响时，预备拍与歌曲首拍一起向前对齐到下一拍，预备拍由节拍器自身发声，运行期不重复补滴答；节拍器未开时用 <code>AudioContext</code> 当前时间加短缓冲起播，预备拍由跟弹自己发声。</p></div>
+          <div class="card"><h4>统计与分享</h4><p>配置键 <code>rnb_chord_trainer_v2_state</code>，统计键 <code>chordtrainer_stats_v1</code>（保留 120 天）。分享码 <code>ChoFlo:</code> + 格式版本 + 枚举索引与字符串池 + <code>deflate-raw</code> + base64url，导入自动去折行；旧 <code>ChordFlow:</code> 只读兼容，<code>CTSHARE</code> 已停用，导入经白名单校验并重映射 ID。</p></div>
+        </div>
+      </section>
+
+      <section class="doc">
+        <h2>合成音色的力度与松键</h2>
+        <p class="sec-sub">三款非采样合成音色在松键后都先给一小段缓冲，再按各自的性格收尾；只有跳过演示、切换音色等急停场景走硬收尾。</p>
+        <table>
+          <thead><tr><th>音色</th><th>力度映射</th><th>松键后的行为</th></tr></thead>
+          <tbody>
+            <tr><td>模拟电钢</td><td>每声部低通：峰值 900~7200Hz、稳态 650~4500Hz，Q 0.8~2.2；钉式分音加三次以上谐波层（<code>brightMax</code> 0.45），按 <code>velocityT^1.5</code> 仅在重击混入。映射取 1.6 次曲线，轻弹端几乎不变，重击端才推开亮度。</td><td>约 100ms 琴体余韵缓冲（滤波只收到中段），随后 1.15s 衰减；谐波层同步淡出，和弦铺底不会断层。</td></tr>
+            <tr><td>合成铜管</td><td>三把锯齿微失谐；每声部低通 Q 3.0~4.5、峰值 260~4300Hz、稳态 180~2900Hz。轻弹端几乎不开滤波 = 真正的闷，重击保留一点鼻音。</td><td>约 100ms 亮度缓冲，再 0.18s 快速收干净，总尾长约 0.28s；不拖出高频尾巴。</td></tr>
+            <tr><td>正弦波</td><td>分音 <code>[1, .24, .10, .055, .03, .015]</code>（偶次谐波为主）加二至十二次谐波层（<code>brightMax</code> 0.24，按 <code>velocityT^1.5</code> 混入）——重击只透出一点空气感，不会变尖。</td><td>约 120ms 轻托，再 0.95s 长尾，总尾长约 1.1s；保持润泽而非突然断音。</td></tr>
+          </tbody>
+        </table>
+        <div class="callout">亮度端点按「重击收约四分之一、轻弹更闷更轻」调整：合成音色的全局增益 <code>0.22 + 0.78·v^1.15</code>（ff 封顶 1.0），与 <code>nativeSynth.ts</code> 的 <code>VELOCITY_FLOOR = 0.22</code> 必须同步，否则轻弹会被压成同一个值、丢失力度分辨率。采样音色走自己的力度层反推基准，不受此限。缓冲段使用连续自动化，不产生电平台阶；急停（<code>releaseAll()</code>）仍用 12ms 线性收尾，避免切换时串音。定长音符与演示排程共用同一套释音规则。</div>
+      </section>
+
+      <section class="doc">
+        <h2>和弦数据规矩</h2>
+        <p class="sec-sub">符号管弹什么，罗马数字管解释为什么；别让解释污染事实。</p>
+        <table>
+          <thead><tr><th>项目</th><th>规则</th></tr></thead>
+          <tbody>
+            <tr><td>统一来源</td><td><code>src/chordCatalog.ts</code> 是全项目唯一的 quality 目录：后缀、音程、色彩族与难度档在一处声明；训练池、编辑器下拉、实时识别、声部排列都从它读取。新增 quality 先入目录，不在各模块各写一份。</td></tr>
+            <tr><td>符号与音一致</td><td><code>symbol</code> 必须直接写出斜杠低音（如 <code>G/B</code>、<code>Cmaj7/E</code>），并与 <code>root</code> / <code>quality</code> / <code>bass</code> 及实际发音一致。</td></tr>
+            <tr><td>罗马数字只做分析</td><td><code>roman</code> 使用规范的古典 / 流行功能分析（如 <code>V6</code>、<code>V6/5</code>、<code>V4/2</code>、<code>ii7b5</code>、<code>bVII13</code>、<code>iv6</code>），不参与分类与筛选。严禁拿副属标记指代转位：<code>G/B</code> 不是 <code>V/vii</code>，<code>G7/B</code> 不是 <code>V7/vii</code>，<code>C7/E</code> 不是 <code>V7/IV</code>。</td></tr>
+            <tr><td>识别定义</td><td>练习排列可能省根音；<code>detectIntervals</code> 给出完整识别集合，<code>detectVariants</code> 给出同符号的合法音组（<code>7alt</code> 接受 b9 / #9 / #11 / b13 任意非空组合）。识别时完整覆盖优先于小子集，原位优先排序。</td></tr>
+            <tr><td>变化音拼写</td><td>度数决定字母、半音决定升降；特例走 <code>degreeOverrides</code>：减七的 9 半音写作 <code>bb7</code>（Cdim7 为 Bbb），四度叠置的 15 半音写作 <code>b10</code>。C7#9 的升九音写作 D#，Caug 的增五音写作 G#。</td></tr>
+            <tr><td>练习范围</td><td>训练池按色彩族 ∩ 难度档过滤，根音与品质再向下收窄；转位开关独立控制。范围外的音只做弱标记，不改识别文本。</td></tr>
+          </tbody>
+        </table>
+        <div class="callout">改动和弦数据时先跑一遍「符号 — 实际音 — 罗马数字」三对照：符号和音对不上就是 bug，罗马数字写错就是误导。</div>
+      </section>
+
+      <section class="doc">
+        <h2>演示与跟弹：节拍同步（调度规则）</h2>
+        <p class="sec-sub">单轮或循环演示播放途中点击 ▶ 播放节拍，或者 MIDI 跟弹在节拍器响着时起播——都不会从点击瞬间另起一套时钟，而是对齐到已有的绝对拍点。</p>
+        <table>
+          <thead><tr><th>场景</th><th>调度行为</th></tr></thead>
+          <tbody>
+            <tr><td>对齐方向</td><td>只向前对齐到<b>下一个</b>演示拍点，不向后回溯到已过去的拍点（音频时间不可倒流）。</td></tr>
+            <tr><td>对齐期间的和弦进行</td><td>继续播放，不暂停、不重启、不取消已排程的音符；等待期间只有节拍器静默。</td></tr>
+            <tr><td>过渡是否无缝</td><td>无缝。首声精确落在目标拍点上，不提前补拍、不与演示音符错开；按钮旁短暂显示「节拍对齐中…」的呼吸提示。</td></tr>
+            <tr><td>循环模式重复触发</td><td>每次中途点击都按当前正在进行的拍网格重新计算下一拍；循环回到首和弦与跨轮边界时同样落在真实拍点，不重排和弦、不重置循环次数。</td></tr>
+            <tr><td>跟弹起播（节拍器响着）</td><td>起播先向前等到节拍器的下一拍，再开始预备拍与歌曲首拍；预备拍由节拍器本身发声，跟弹不叠加自己的滴答。运行期只在预备拍出声。</td></tr>
+            <tr><td>跟弹打开「跟节拍器」</td><td>速度滑块锁定，值位显示「锁定」，歌曲按顶栏节拍器 BPM 播放；MIDI 内部的变速按原比例保留。关掉后恢复「MIDI 原速 × 速度滑块」。</td></tr>
+            <tr><td>已对齐后再次点击</td><td>按原有播放/暂停语义：点击即暂停节拍。再点一次重新启动时，若演示仍在进行，会再次向前对齐到当时的下一拍。</td></tr>
+          </tbody>
+        </table>
+        <div class="callout">反向顺序（先开节拍器，再点演示或跟弹播放）同样保持同步：演示与跟弹都会对齐到节拍器的拍网格，预备拍也已由节拍器发声，不会叠加双重滴答。</div>
+      </section>
+
+      <section class="doc">
+        <h2>功能规格</h2>
+        <table>
+          <thead><tr><th>ID</th><th>功能</th><th>核心规则</th></tr></thead>
+          <tbody>
+            <tr><td>SP-01</td><td>启动与音频激活</td><td>首次交互解锁 <code>AudioContext</code>，110 BPM 启动欢迎曲默认开启且可在配置页关闭；完整欢迎曲可跳过。</td></tr>
+            <tr><td>SP-02</td><td>MIDI 接入</td><td>热插拔、重复消息去重、键数识别；无设备时降级为 QWERTY。</td></tr>
+            <tr><td>SP-03</td><td>单和弦判定</td><td>50ms 聚合 + 100ms 保持；宽松 / 严格 / 变态（同严格，错键的音整体向下滑音）；连对达标后松键换题。</td></tr>
+            <tr><td>SP-04</td><td>进行流转</td><td>弹对即流转；无节拍器时松键后空闲 600ms 才切，有节拍器按拍推进；切后 200ms 宽容期内旧和弦残音不计错。下一和弦虚线预告只在弹对空档或节拍器末拍出现，灰蓝静态描边、弹对第一帧即显示，惩罚期清除；换和弦动画只动目标色层，不借用虚线轮廓。</td></tr>
+            <tr><td>SP-05</td><td>弹错后的引导</td><td>依据练习状态给出循序渐进的引导，稳定弹对后回到正常练习。</td></tr>
+            <tr><td>SP-06</td><td>节拍与鼓组</td><td>前瞻调度；鼓声经独立母线接入压缩器，不参与判定。</td></tr>
+            <tr><td>SP-07</td><td>音域兜底</td><td>按策略生成可弹目标与判定集合，换和弦时计算一次。</td></tr>
+            <tr><td>SP-08</td><td>报告与打卡</td><td>掌握度 = 平滑准确率 × 遗忘衰减；30 分钟自动弹报告。</td></tr>
+            <tr><td>SP-09</td><td>和弦进行导入导出</td><td>JSON / 分享码（<code>ChoFlo:</code> 二进制：版本 1 + 枚举索引 + 字符串池 + deflate-raw + base64url，枚举表只追加不重排；导入去折行）。旧 <code>ChordFlow:</code> 只读兼容，<code>CTSHARE</code> 已停用；白名单校验，和弦数 2~16，ID 冲突重映射。</td></tr>
+            <tr><td>SP-10</td><td>设置持久化</td><td>配置与统计分别存储，逐字段默认值兜底。</td></tr>
+            <tr><td>SP-11</td><td>盲听</td><td>仅单和弦生效，隐藏目标键位与指法。</td></tr>
+            <tr><td>SP-12</td><td>识谱练习模式</td><td>VexFlow 固定谱面 + 两首练习曲 + MusicXML 导入；L1 判音高，L2 按 BPM 判按住时长（−19%/+35% 容差），横向状态条反馈。主界面选项行「小节重复」设 0–8：0 逐音前进，N&gt;0 整节零错误算一遍、累计 N 遍解锁下一小节；容错档（<code>scoreMeasureLenient</code>，默认关）弹错只回滚到出错音符。进度区显示「本节 x/N 遍」或「本节重来」。</td></tr>
+            <tr><td>SP-13</td><td>自由模式钢琴卷帘</td><td>仅自由模式运行（<code>pianoRoll.ts</code>）。纵向每半音等距、只画 C 线与根音底带；横向 60px/s 滚动，条长 = 按住时值，松手冻结后滑出渐隐。可见范围取画面内最低 / 最高音各留 2 半音、最窄一八度，留白 ≥18px。浓度 = 角色系数（根音 1.0 / 八度重复 0.62 / 和弦音 0.46 / 外音 0.2，虚线）× 音区系数（C5 后 0.45）；按住光晕 2.8s 停在终值。画布高度 = 键盘区实测高度 × 1。</td></tr>
+            <tr><td>SP-14</td><td>巩固次数设置</td><td>单和弦弹对后需连对的次数可设 0–8，0 = 弹对即切。</td></tr>
+            <tr><td>SP-15</td><td>MIDI 跟弹</td><td>SMF format 0/1 导入；卷帘上方显示文件名与「曲名-歌手-建议BPM：N」；轨道全选或自选至少两条，A/B 循环、预备拍、变速，勾选「跟随节拍器」锁定顶栏 BPM。传输为播放 / 暂停 / 停止（空格同键），暂停只停音频与 rAF，保留目标键、进度与判定。逐音判定只在卷帘上着色（待弹黄 / 对绿 / 错红）；左右手自动或自定义分界，曲目基准 BPM ≤160，速度滑块 50%~125%。内置示例《冬日絮语》前八小节。</td></tr>
+            <tr><td>SP-16</td><td>检测窗口与 BPM 硬限制</td><td>判定窗口固定 50ms 聚合 + 100ms 保持 = 150ms；BPM 锁定 40~160（<code>BPM_LIMIT</code> 冻结，仅经 <code>clampBpm()</code> 收敛）；4/4 临界 400 BPM，160 留 225ms 余量；配置、导入、自动提速均不可突破上限。跟弹导入的曲目基准 BPM 同受 <code>FOLLOW_MAX_BPM = 160</code> 约束，超出即按 160 播放，速度滑块上限同步收紧，不允许把速度推回超限值。</td></tr>
+            <tr><td>SP-17</td><td>力度与情感表达</td><td>73 套进行逐和弦记谱力度 + 进行级乐句轮廓；按和声功能与乐句位置推导；复用 0~1 velocity 与采样力度层；编辑器与分享码可读写。非 MIDI 输入的力度：鼠标按落点纵向位置映射 0.62~1.0（键顶轻、键底重），电脑键盘每次按键在 0.79~1.0 间轻微抖动，按住 Shift（macOS 为 ⇧）为最强力度；MIDI 键盘始终使用设备原始力度。</td></tr>
+            <tr><td>SP-18</td><td>手型变换与无根音排列</td><td><code>genVoicings()</code> 生成密集 / 开放（drop-2）/ 骨架 / 无根 / 转位 1 五种手型，去重后由 <code>resolveVariant()</code> 保持形状只选八度；九 / 十一 / 十三默认无根音排列，斜杠低音补根音、避二度撞音；指法按力量优先、拇指避黑键、跨度可达给出，并附每条 hint。</td></tr>
+            <tr><td>SP-19</td><td>色彩族分层练习</td><td>四种单和弦子模式（钉住根音换色彩 / 守住色彩走根音 / 随机出题快反应 / 同和弦换手型）；训练池 = 自选色彩族（<code>isoColorFamilies</code>，可多选，与 'all' 互斥）∩ 难度档，再按品质、根音收窄。多选族时每个根音把选中族依次弹完才换下一个；旧单值迁移为数组，转位开关独立，范围外音只做弱标记。</td></tr>
+            <tr><td>SP-20</td><td>编辑器与曲库分层</td><td>quality 下拉按色彩族分组且语言切换保留选择；逐条设置拍号 / 拍数 / 节奏型 / 记谱力度，逐条导出或二次确认删除；库级导入导出、调性筛选，隐藏曲库连胜解锁。</td></tr>
+            <tr><td>SP-21</td><td>合成音色力度与松键延音</td><td>亮度端点较初版收约 25%：铜管峰值 5760→4300Hz、稳态 3840→2900Hz、Q 5.4→4.5；正弦 <code>brightMax</code> 0.54→0.4；模拟电钢峰值 9600→7200Hz、稳态 6000→4500Hz、<code>mapExp</code> 1.2→1.6、<code>brightMax</code> 0.6→0.45。全局增益 <code>0.22 + 0.78·v^1.15</code> 与 <code>VELOCITY_FLOOR = 0.22</code> 同步。三款非采样音色松键后约 100ms 缓冲，再按铜管 0.18s / 正弦 0.75s / 电钢 1.15s 收尾；急停 12ms 硬收尾。</td></tr>
+            <tr><td>SP-22</td><td>首次进入进行的节拍器引导</td><td>首次进入且节拍器关闭时，提示行显示一次跟拍邀请（<code>progressionMetronomeHintSeen</code> 去重）；只提示不起拍，约 9 秒还原；从「猜」跳转进入时不消耗该提示。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="doc">
+        <h2>目录与脚本</h2>
+<pre>index.html                   单页应用骨架
+docs.html                    用户说明 + 技术参考（同页翻页）
+src-tauri/                   Tauri 2 桌面壳（Rust，单壳，发布路径）
+  tauri.conf.json            窗口与资源打包配置（frontendDist → ../dist）
+  src/main.rs                窗口控制、主题、窗口状态、MIDI 注入
+release/                     发布产物：单个 ChordFlow.exe
+start.bat / start.command   Windows / macOS 启动脚本（macOS 双击运行）
+check-env.bat / .sh          环境检测
+package.json                 Vite / TypeScript / Tone.js
+samples-src/rhodes/          采样电钢源文件（jRhodes3d，65 个 ogg）
+samples-src/dx7/             FM 电钢源文件（FreePats，CC0，36 个 ogg）
+public/samples/*.pack        打包后的采样（带内容哈希，随索引按偏移取用）
+server/serve.mjs             桌面壳默认静态服务：预压 br/gzip 侧车、ETag 304、103 Early Hints + /api/practice 落盘
+scripts/generate-samples.mjs 回退采样生成（默认未启用）
+src/                         见模块地图
+dist/                        生产构建产物</pre>
+<pre>npm install
+npm run dev -- --port 5191 --strictPort
+npm run build      # clean:dist + tsc + 7 道校验 + vite build
+npm run preview
+npm run pack:samples  # 采样源 → public/samples/*.pack + 索引
+npm run check:visual  # 无头浏览器量几何（需服务已起：CF_URL=...）
+npm run bench:detect  # Node 侧量检测内核耗时与结果指纹（改算法前后指纹应一致）
+npm run gen:samples</pre>
+        <p><code>docs.html</code> 有两份：根目录是源，构建时 Vite 插件复制为 <code>dist/docs.html</code>，桌面壳与网页版读的都是这份产物。改完根文件跑一次 <code>npm run build</code> 就对齐，不要手改 <code>dist/docs.html</code>。</p>
+        <p>技术栈：Node.js 18+ / Vite / TypeScript / Tone.js；完全离线，无后端；用户数据默认存浏览器本地，由本地静态服务在旁落一份到 <code>~/Library/Application Support/ChordFlow/practice.json</code>（仅本机，不出网）。</p>
+      </section>
+    </div>
+
+  </div>
+</div>
+
+<footer>ChordFlow · 本地离线和弦训练器</footer>
+
+<script>
+  (function () {
+    // 本页不写 localStorage / sessionStorage / cookie，也不请求任何远程资源；
+    // 仅使用 history API 处理同页双视图的浏览器前进/后退。
+    var root = document.documentElement;
+    var toggle = document.getElementById('themeToggle');
+    function syncLabel() {
+      var label = root.getAttribute('data-theme') === 'dark' ? '切换日间主题' : '切换夜间主题';
+      toggle.setAttribute('aria-label', label);
+      toggle.setAttribute('title', label);
+    }
+    syncLabel();
+    toggle.addEventListener('click', function () {
+      root.setAttribute('data-theme', root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      syncLabel();
+    });
+
+    // 直接双击打开 docs.html 时，index.html 未经构建会呈现空白壳；
+    // 此时把主页按钮指向本地服务器地址，并给出启动提示。
+    var openApp = document.getElementById('open-app');
+    var hint = document.getElementById('launchHint');
+    if (location.protocol === 'file:') {
+      openApp.href = 'http://localhost:5191/';
+      hint.classList.add('show');
+    }
+    // 桌面壳内的说明窗口：点「打开训练器」只关掉说明页，回到主窗口。
+    // 说明窗口与主窗口共用同一个 preload，close() 关闭的是当前窗口。
+    if (window.chordflowWindow && typeof window.chordflowWindow.close === 'function') {
+      openApp.textContent = '返回训练器 →';
+      hint.textContent = '说明页会单独打开；点「返回训练器」回到 ChordFlow。';
+      hint.classList.add('show');
+      openApp.addEventListener('click', function (e) {
+        e.preventDefault();
+        window.chordflowWindow.close();
+      });
+    }
+
+    // 同页翻页：用户页 ←→ 技术页，技术页从右向左进入
+    var viewport = document.getElementById('docViewport');
+    var userPage = document.getElementById('page-user');
+    var techPage = document.getElementById('page-tech');
+    var techToggle = document.getElementById('techToggle');
+    var topnav = document.getElementById('topnav');
+    var mnav = document.getElementById('mnav');
+    var mnavTech = document.getElementById('mnavTech');
+    var isTech = false;
+
+    function activePage() { return isTech ? techPage : userPage; }
+    var flipping = false;
+    var settleTimer = 0;
+
+    // 容器高度始终跟随当前页，避免较长的技术页把较短的用户页撑出大段空白尾部。
+    // 翻页动画期间同样按目标页撑开，结束后保持目标页高度。
+    function syncHeight() {
+      if (!flipping) viewport.style.height = activePage().scrollHeight + 'px';
+    }
+
+    if ('ResizeObserver' in window) {
+      var pageObserver = new ResizeObserver(function () { syncHeight(); });
+      pageObserver.observe(userPage);
+      pageObserver.observe(techPage);
+    }
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncHeight);
+
+    // file:// 或受限环境下 history API 可能抛错，统一包一层安全调用
+    function safeHistory(method, state, url) {
+      try { history[method](state, '', url); } catch (e) { /* 忽略：不影响页面内切换 */ }
+    }
+
+    function setPage(next, opts) {
+      opts = opts || {};
+      if (next === isTech) return;
+      isTech = next;
+      // 先锁定目标页高度，翻页与高度变化同时进行；结束后交还给内容自身
+      flipping = true;
+      viewport.style.height = activePage().scrollHeight + 'px';
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(function () {
+        flipping = false;
+        viewport.style.height = activePage().scrollHeight + 'px';
+      }, 560);
+      userPage.classList.toggle('is-tech', isTech);
+      techPage.classList.toggle('is-active', isTech);
+      techPage.setAttribute('aria-hidden', String(!isTech));
+      topnav.classList.toggle('page-hidden', isTech);
+      techToggle.textContent = isTech ? '← 返回使用说明' : '技术参考（开发者）→';
+      if (mnavTech) mnavTech.textContent = isTech ? '← 返回使用说明' : '技术参考（开发者）→';
+      if (!opts.fromPop) {
+        // 用户主动切换时写入历史，使浏览器后退能回到上一视图
+        safeHistory('pushState', { page: isTech ? 'tech' : 'user' }, isTech ? '#developer' : '#top');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    techToggle.addEventListener('click', function () { setPage(!isTech); });
+
+    // 窄屏折叠目录：点链接或技术参考后收起；点空白处 / Esc 也收起
+    if (mnav) {
+      if (mnavTech) mnavTech.addEventListener('click', function () { mnav.open = false; techToggle.click(); });
+      mnav.addEventListener('click', function (e) {
+        if (e.target.closest('a')) mnav.open = false;
+      });
+      document.addEventListener('click', function (e) {
+        if (mnav.open && !mnav.contains(e.target)) mnav.open = false;
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') mnav.open = false;
+      });
+    }
+
+    window.addEventListener('popstate', function (e) {
+      var wantTech = (e.state && e.state.page)
+        ? e.state.page === 'tech'
+        : location.hash === '#developer';
+      setPage(wantTech, { fromPop: true });
+    });
+
+    // 初始化：若地址栏已是 #developer，直接进入技术页，但不额外写入历史
+    var initialTech = location.hash === '#developer';
+    safeHistory('replaceState', { page: initialTech ? 'tech' : 'user' }, location.href);
+    if (initialTech) setPage(true, { fromPop: true });
+
+    syncHeight();
+    window.addEventListener('resize', syncHeight);
+
+    var links = Array.prototype.slice.call(document.querySelectorAll('#topnav a'));
+    var sections = links
+      .map(function (a) { return document.querySelector(a.getAttribute('href')); })
+      .filter(Boolean);
+    if ('IntersectionObserver' in window) {
+      var observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          links.forEach(function (a) {
+            a.classList.toggle('active', a.getAttribute('href') === '#' + entry.target.id);
+          });
+        });
+      }, { rootMargin: '-25% 0px -65% 0px', threshold: 0 });
+      sections.forEach(function (s) { observer.observe(s); });
+    }
+  })();
+</script>
+</body>
+</html>

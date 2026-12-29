@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    
+    <clipPath id="squircleClip">
+      <path d="M 128 24 H 384 C 454 24 488 58 488 128 V 384 C 488 454 454 488 384 488 H 128 C 58 488 24 454 24 384 V 128 C 24 58 58 24 128 24 Z" />
+    </clipPath>
+
+    <linearGradient id="baseBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#192128" />
+      <stop offset="55%" stop-color="#10141a" />
+      <stop offset="100%" stop-color="#090c10" />
+    </linearGradient>
+
+    
+    <radialGradient id="cyanAmbient" cx="58%" cy="54%" r="48%">
+      <stop offset="0%" stop-color="#14c8ce" stop-opacity="0.34" />
+      <stop offset="35%" stop-color="#0e9aa0" stop-opacity="0.16" />
+      <stop offset="70%" stop-color="#008f95" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#008f95" stop-opacity="0" />
+    </radialGradient>
+
+    
+    <radialGradient id="topLeftAmbient" cx="18%" cy="15%" r="55%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+
+    
+    <linearGradient id="outerRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.46" />
+      <stop offset="22%" stop-color="#7de4e8" stop-opacity="0.22" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="80%" stop-color="#14c8ce" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.32" />
+    </linearGradient>
+
+    
+    <linearGradient id="whiteKeyGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
+      <stop offset="48%" stop-color="#e6f2f5" stop-opacity="0.13" />
+      <stop offset="100%" stop-color="#b8ccd4" stop-opacity="0.08" />
+    </linearGradient>
+
+    
+    <linearGradient id="whiteKeyRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.65" />
+      <stop offset="30%" stop-color="#ffffff" stop-opacity="0.20" />
+      <stop offset="65%" stop-color="#ffffff" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.28" />
+    </linearGradient>
+
+    
+    <linearGradient id="blackKeyGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#323c48" stop-opacity="0.92" />
+      <stop offset="45%" stop-color="#181d25" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#0b0e13" stop-opacity="0.98" />
+    </linearGradient>
+
+    
+    <linearGradient id="blackKeyRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42" />
+      <stop offset="30%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="70%" stop-color="#ffffff" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#14c8ce" stop-opacity="0.24" />
+    </linearGradient>
+
+    
+    <filter id="blackKeyShadow" x="-25%" y="-20%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#05080c" flood-opacity="0.24" />
+    </filter>
+
+    
+    <clipPath id="dx7KeyClip">
+      <rect x="260" y="112" width="70" height="288" rx="16" />
+    </clipPath>
+
+    <!-- 有色玻璃块：左上受光、右下沉色（与全站 135° 玻璃高光同向） -->
+    <linearGradient id="dx7KeyGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8ff8fc" stop-opacity="0.94" />
+      <stop offset="26%" stop-color="#2ad9df" stop-opacity="0.9" />
+      <stop offset="64%" stop-color="#079da4" stop-opacity="0.86" />
+      <stop offset="100%" stop-color="#005e64" stop-opacity="0.94" />
+    </linearGradient>
+
+    <linearGradient id="dx7Caustic" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16" />
+      <stop offset="16%" stop-color="#ffffff" stop-opacity="0.05" />
+      <stop offset="38%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="dx7KeyRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+      <stop offset="22%" stop-color="#c9fdff" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#14c8ce" stop-opacity="0.18" />
+      <stop offset="78%" stop-color="#7de4e8" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.84" />
+    </linearGradient>
+  </defs>
+
+  
+  <g clip-path="url(#squircleClip)">
+    <rect x="24" y="24" width="464" height="464" fill="url(#baseBg)" />
+    <rect x="24" y="24" width="464" height="464" fill="url(#topLeftAmbient)" />
+    <rect x="24" y="24" width="464" height="464" fill="url(#cyanAmbient)" />
+
+    
+    <g>
+      <rect x="104" y="112" width="70" height="288" rx="16" fill="url(#whiteKeyGlass)" stroke="url(#whiteKeyRim)" stroke-width="2" />
+
+      <rect x="182" y="112" width="70" height="288" rx="16" fill="url(#whiteKeyGlass)" stroke="url(#whiteKeyRim)" stroke-width="2" />
+
+      <rect x="338" y="112" width="70" height="288" rx="16" fill="url(#whiteKeyGlass)" stroke="url(#whiteKeyRim)" stroke-width="2" />
+    </g>
+
+    
+    <g>
+      <g clip-path="url(#dx7KeyClip)">
+        <rect x="260" y="112" width="70" height="288" fill="url(#dx7KeyGlass)" />
+        <rect x="260" y="112" width="70" height="288" fill="url(#dx7Caustic)" />
+      </g>
+      <rect x="260" y="112" width="70" height="288" rx="16" fill="none" stroke="url(#dx7KeyRim)" stroke-width="2.2" />
+    </g>
+
+    
+    <g filter="url(#blackKeyShadow)">
+      <rect x="156" y="110" width="44" height="172" rx="12" fill="url(#blackKeyGlass)" stroke="url(#blackKeyRim)" stroke-width="1.8" />
+
+      <rect x="312" y="110" width="44" height="172" rx="12" fill="url(#blackKeyGlass)" stroke="url(#blackKeyRim)" stroke-width="1.8" />
+    </g>
+  </g>
+
+  
+  <path d="M 128 24 H 384 C 454 24 488 58 488 128 V 384 C 488 454 454 488 384 488 H 128 C 58 488 24 454 24 384 V 128 C 24 58 58 24 128 24 Z" fill="none" stroke="url(#outerRim)" stroke-width="3" />
+</svg>

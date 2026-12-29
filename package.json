@@ -1,0 +1,37 @@
+{
+  "name": "chordflow",
+  "private": true,
+  "version": "2.13.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "ChordFlow（和声流 / 和弦流动）—— 让和弦进行如水般流动。本地离线 MIDI 和弦训练器。",
+  "scripts": {
+    "dev": "vite",
+    "clean:dist": "node scripts/clean-dist-assets.mjs",
+    "build": "npm run clean:dist && tsc && npm run check:progressions && npm run check:rhythm-modes && npm run check:families && npm run check:qualities && npm run check:fingerings && npm run check:i18n && npm run check:free-detect && vite build",
+    "preview": "vite preview",
+    "check:progressions": "node scripts/run-progression-checks.mjs",
+    "check:rhythm-modes": "node scripts/run-rhythm-mode-checks.mjs",
+    "check:families": "node scripts/run-family-checks.mjs",
+    "check:qualities": "node scripts/run-new-quality-checks.mjs",
+    "check:fingerings": "node scripts/run-fingering-checks.mjs",
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:free-detect": "node scripts/run-free-detect-checks.mjs",
+    "gen:samples": "node scripts/generate-samples.mjs",
+    "pack:samples": "node scripts/pack-samples.mjs",
+    "check:visual": "node scripts/check-visual.mjs",
+    "bench:detect": "node scripts/run-bench-detect.mjs"
+  },
+  "dependencies": {
+    "tone": "^15.0.4",
+    "vexflow": "^5.11.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5",
+    "typescript": "^5.4.5",
+    "vite": "^5.2.11"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true
+  }
+}
