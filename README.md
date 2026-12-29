@@ -1,5 +1,7 @@
 # ChordFlow · 顺其自然，顺其和弦
 
+> **Note:** This README is written in Chinese first. Don't worry if that's not your language — the source code already ships with full English and Japanese support. For an English overview, jump to [English readme](#english-readme).
+
 > 把好听的和弦据为己有 —— 不假思索的肌肉记忆。  
 > 探索最个人的和弦进行。
 
@@ -200,3 +202,65 @@ macOS 也可以直接双击 `start.command`（若提示没有权限，先在终�
 - FM 电钢琴采样来自 FreePats FM Piano 1（作者 Roberto），采用 CC0 1.0。
 - 乐谱字体 Bravura 采用 SIL OFL 1.1。
 - 完整来源、文件清单与许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `licenses/` 目录。
+
+## English readme
+
+**ChordFlow · follow the chords, find your flow**
+
+> Make the progressions you love your own — through muscle memory, not guesswork.
+> Explore the most personal chord progressions.
+
+ChordFlow is a local chord practice partner. There is no theory course to finish and no schedule to keep. Plug in a MIDI keyboard and start with one chord: it lights up when you play it right, marks the miss when you don't, and doesn't rush you.
+
+### What it helps with
+
+- **New to the keyboard:** the beginner pool only offers basic triads, with note names and fingerings right on the keys.
+- **Training your ear:** keep the root fixed and swap chord colors such as maj7, m7, and sus4; press Space to preview.
+- **Moving between chords:** smooth voice leading and several single-chord voicing strategies.
+- **Learning a song from a MIDI file:** follow-along practice lets you pick tracks, split hands, loop bars, and slow down.
+- **Learning to read music:** sight-reading uses real staff notation, judges note by note, and shows hold length in color.
+- **Wanting a nudge when stuck:** wrong notes are marked, repeated misses lead into a breakdown drill, and the "guess" feature points toward the next step.
+
+It is not a graded theory class, a performance scorer, a recorder, a DAW, or a cloud sync service. It needs desktop Chrome/Edge with Web MIDI and Node.js 18+ for local running; phones and tablets are not supported.
+
+### Main features
+
+- Five sound presets, Space-to-preview, MIDI export, and full-progression playback.
+- Note names and fingertips on the keys, left/right-hand coloring, and next-chord preview.
+- Hold-based judging with Relaxed / Strict / Brutal modes and range fallback.
+- Four single-chord strategies: pin the root / keep the color / free / shape-shift, plus smooth voice leading.
+- Today's report, practice streaks, unlockable progressions, and weakest-first review.
+
+### Modes
+
+- **Free Play:** play freely; single notes are named, and three or more notes are recognized as chords with inversions. The piano roll shows held notes, and "guess" can turn a stable chord or riff into practice or a saved progression.
+- **Single Chord:** practice chords by root, color, or shape; after enough clean repetitions it suggests progressions that use the chord.
+- **Chord Progression:** a three-card carousel shows previous / current / next; next chord is previewed, and the progression advances after you release the current chord. Includes metronome support and rhythm patterns such as block chords, arpeggios, and up/down rolls.
+- **Sight-Reading:** real staff notation with note-by-note judging, hold-length colors, two built-in pieces, MusicXML import, and bar looping.
+- **Follow-Along:** import a MIDI file or start with the original example *Winter Whisper*; choose tracks and hands, loop tricky bars, and practice at your own tempo.
+- **Custom Progression:** write your own progression, set rhythm per chord, export or share it as a code, and import it back. Riffs recognized in Free Play can also be saved here.
+
+The "guess" feature connects modes: Free Play can lead to Single Chord or a Custom Progression, and Single Chord can lead to a matching Chord Progression. It can be turned off in settings.
+
+### Sound and settings
+
+Five presets are available: Sampled E-Piano (default, CC BY-NC 4.0 jRhodes3d samples), FM E-Piano (CC0 FreePats samples), Analog E-Piano, Synth Brass, and Sine. The last three are synthesized live with Web Audio. Velocity changes brightness as well as loudness. Settings such as timbre, key count, octave, judging mode, repetition target, and zoom are remembered locally; audio activation is required after opening the page.
+
+### Quick start
+
+```bash
+git clone https://github.com/Binnfann32/ChordFlow.git
+cd ChordFlow
+npm install
+npm run dev -- --port 5191 --strictPort
+```
+
+Open `http://localhost:5191` in Chrome or Edge. On macOS you can also double-click `start.command`. The current repository contains the web source and macOS launch scripts; the Windows desktop shell is not included here yet. Click the page to enable audio, connect a MIDI keyboard if available (or use the computer keyboard), and pick a mode from the top bar.
+
+### Data and license
+
+Everything runs locally: no account, no backend, no uploaded practice data. Settings and stats stay in the browser and can also be saved to a local `practice.json` through the local Node server. Custom progressions can be exported as a file or share code.
+
+Original code, documentation, and the built-in example MIDI are MIT licensed. Sampled E-Piano audio is CC BY-NC 4.0 and is for non-commercial use only; FM E-Piano samples are CC0; Bravura uses SIL OFL 1.1. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `licenses/` for details.
+
+For development, build, verification, and versioning rules, see [docs/开发编译规范.md](docs/开发编译规范.md); for the full changelog, see [CHANGELOG.md](CHANGELOG.md).
