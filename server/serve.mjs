@@ -184,8 +184,10 @@ function serveFile(req, res, file, ext, size, stamp, extraHeaders = {}) {
     const etag = etagOf(stamp, size);
     headers['Vary'] = 'Accept-Encoding';
     headers['ETag'] = etag;
-    // 入口页 / JSON 每次回源校验：没变就 304，不重发正文
-    if (req.headers['if-none-match'] === etag) {
+    // 入口页永远整页回源：构建期间压缩侧车晚于 index.html 写完，
+    // 单看 stat 生成的 ETag 可能把旧入口正文和新 ETag 配成一对，之后 304 一直沿用旧入口。
+    const entryHtml = ext === '.html' && file === INDEX_HTML;
+    if (!entryHtml && req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers);
       res.end();
       return;
@@ -225,7 +227,8 @@ function serveFile(req, res, file, ext, size, stamp, extraHeaders = {}) {
 /** 带内容哈希的产物文件可以永久缓存；入口页与数据文件每次回源校验。 */
 function cacheControlFor(pathname, ext) {
   if (pathname.startsWith('/assets/')) return 'public, max-age=31536000, immutable';
-  if (ext === '.html' || ext === '.json') return 'no-cache';
+  if (ext === '.html') return 'no-store';
+  if (ext === '.json') return 'no-cache';
   return 'public, max-age=3600';
 }
 
@@ -341,6 +344,12 @@ const server = createServer((req, res) => {
     return;
   }
   if (!st || !st.isFile()) {
+    // 构建产物缺失就是 404，不能拿入口页兜底：旧入口引用的失效 JS 会被当成 HTML 返回，
+    // 浏览器按模块脚本解析失败，App 整个不启动，主界面只剩静态骨架。
+    if (pathname.startsWith('/assets/')) {
+      send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, 'asset not found');
+      return;
+    }
     const fallbackSt = statOf(INDEX_HTML);
     if (!fallbackSt) {
       send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'dist 尚未构建：先 npm run build');
