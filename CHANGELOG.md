@@ -37,6 +37,7 @@
 ### 变更 / 英文文案
 
 - 英文文案改得更像日常口语，而不是逐字翻译：自由弹奏的默认引导改成「Aimlessly? Wanna go with the flow? That's fine — I'll help you figure out what you're playin' right now.」，中文同步改成「不确定自己在弹什么？没关系，你只管弹，我来猜。」；同时润色自由弹奏猜和弦提示、模式说明、正确后的引导与配置提示等 20 余条英文文案，去掉生硬直译。
+- 英文界面把「单和弦」模式改名为「Chord Challenge」，走查引导、顶部模式切换与热身提示同步更新；README 英文摘要与相关截图说明一并同步。
 
 ## [2.13.0] - 2026-12-29
 

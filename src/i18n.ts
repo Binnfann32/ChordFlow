@@ -57,14 +57,14 @@ const LEGACY_V1_EN: Record<string, string> = {
     '开始': 'Start',
     '暂停': 'Pause',
     '重置': 'Reset',
-    '热身 · 单和弦': 'Warm-up · Single Chord',
-    '0~5 分钟：单和弦特训': '0–5 min: Single chord drills',
+    '热身 · 单和弦': 'Warm-up · Chord Challenge',
+    '0~5 分钟：单和弦特训': '0–5 min: Chord Challenge drills',
     '主练 · 和弦进行': 'Main · Progressions',
     '5~20 分钟：和弦进行转换': '5–20 min: Progression transitions',
     '进阶 · 全调移调': 'Advanced · Transposition',
     '20~30 分钟：全调移调拓展': '20–30 min: All-key transposition',
     '自由弹奏': 'Free Play',
-    '单和弦': 'Single Chord',
+    '单和弦': 'Chord Challenge',
     '和弦进行': 'Progressions',
     '识谱练习': 'Sight Reading',
     '跟弹': 'Play Along',
@@ -649,7 +649,7 @@ const LEGACY_V1_EN: Record<string, string> = {
 
     '五种玩法，随你挑': 'Five modes — pick your playground',
     '<em>自由弹奏</em>：随手弹，看轨迹。<br/><em>单和弦</em>：练听感与手型。<br/><em>和弦进行</em>：让和弦流动起来。<br/><em>识谱练习</em>：照着五线谱弹单音。<br/><em>跟弹练习</em>：导入自己的 MIDI，挑轨道、自动分手、循环跟弹。<br/>没有规定路线——哪个好玩就先点哪个，想怎么逛就怎么逛。':
-      '<em>Free Play</em>: noodle and watch the trails.<br/><em>Single Chord</em>: train your ears and hands.<br/><em>Progression</em>: make chords flow.<br/><em>Sight Reading</em>: play single notes from staff notation.<br/><em>Follow Along</em>: bring in your own MIDI, pick a track, split hands, loop the hard bars.<br/>No set route — tap whatever looks fun and wander around. Your curiosity leads the way!',
+      '<em>Free Play</em>: noodle and watch the trails.<br/><em>Chord Challenge</em>: train your ears and hands.<br/><em>Progression</em>: make chords flow.<br/><em>Sight Reading</em>: play single notes from staff notation.<br/><em>Follow Along</em>: bring in your own MIDI, pick a track, split hands, loop the hard bars.<br/>No set route — tap whatever looks fun and wander around. Your curiosity leads the way!',
     '好奇心就是最好的路线图。': 'Curiosity is the best map.',
 
     '判定有脾气，但很讲理': 'The judge is strict — but fair',

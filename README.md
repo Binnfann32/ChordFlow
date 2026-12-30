@@ -7,7 +7,7 @@
 
 | 自由弹奏 · Fmaj9 riff 识别 | 单和弦 · 惩罚态 |
 | --- | --- |
-| ![Free Play: an Fmaj9 riff recognized as Fmaj9](public/screenshots/free-fmaj9-en.jpg) | ![Single Chord: PENALTY TRIGGERED with arpeggio drill](public/screenshots/penalty-en.jpg) |
+| ![Free Play: an Fmaj9 riff recognized as Fmaj9](public/screenshots/free-fmaj9-en.jpg) | ![Chord Challenge: PENALTY TRIGGERED with arpeggio drill](public/screenshots/penalty-en.jpg) |
 
 **在这里练习**：不要求你先学完乐理，也不排课表。插上 MIDI 键盘，从第一个和弦开始——按对了它会亮起来回应你，按错了它先帮你标出来，不急着否定你。
 
@@ -230,19 +230,19 @@ It is not a graded theory class, a performance scorer, a recorder, a DAW, or a c
 - Five sound presets, Space-to-preview, MIDI export, and full-progression playback.
 - Note names and fingertips on the keys, left/right-hand coloring, and next-chord preview.
 - Hold-based judging with Relaxed / Strict / Brutal modes and range fallback.
-- Four single-chord strategies: pin the root / keep the color / free / shape-shift, plus smooth voice leading.
+- Four Chord Challenge strategies: pin the root / keep the color / free / shape-shift, plus smooth voice leading.
 - Today's report, practice streaks, unlockable progressions, and weakest-first review.
 
 ### Modes
 
 - **Free Play:** play freely; single notes are named, and three or more notes are recognized as chords with inversions. The piano roll shows held notes, and "guess" can turn a stable chord or riff into practice or a saved progression.
-- **Single Chord:** practice chords by root, color, or shape; after enough clean repetitions it suggests progressions that use the chord.
+- **Chord Challenge:** practice chords by root, color, or shape; after enough clean repetitions it suggests progressions that use the chord.
 - **Chord Progression:** a three-card carousel shows previous / current / next; next chord is previewed, and the progression advances after you release the current chord. Includes metronome support and rhythm patterns such as block chords, arpeggios, and up/down rolls.
 - **Sight-Reading:** real staff notation with note-by-note judging, hold-length colors, two built-in pieces, MusicXML import, and bar looping.
 - **Follow-Along:** import a MIDI file or start with the original example *Winter Whisper*; choose tracks and hands, loop tricky bars, and practice at your own tempo.
 - **Custom Progression:** write your own progression, set rhythm per chord, export or share it as a code, and import it back. Riffs recognized in Free Play can also be saved here.
 
-The "guess" feature connects modes: Free Play can lead to Single Chord or a Custom Progression, and Single Chord can lead to a matching Chord Progression. It can be turned off in settings.
+The "guess" feature connects modes: Free Play can lead to Chord Challenge or a Custom Progression, and Chord Challenge can lead to a matching Chord Progression. It can be turned off in settings.
 
 ### Sound and settings
 
