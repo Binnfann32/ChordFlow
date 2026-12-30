@@ -39,6 +39,8 @@ interface RollNote {
   held: boolean;
   degree: string;
   cls: string;
+  /** 上次写入过的颜色变量签名：观测未变时不重复写 CSS 变量，减少样式重算 */
+  tintSig: string;
 }
 
 const SPEED = 60; // 横向滚动速度 px/s
@@ -103,7 +105,7 @@ export class PianoRoll {
   private dying: { el: HTMLElement; end: number }[] = [];
   /** C 线元素，按 MIDI 号索引，范围变化时只改位置不重建 */
   private cLines = new Map<number, HTMLElement>();
-  private sideTags: HTMLElement[] = [];
+  private sideTags = new Map<string, HTMLElement>();
   private detection: Detection | null = null;
   private lo = DEFAULT_LO;
   private hi = DEFAULT_HI;
@@ -174,6 +176,7 @@ export class PianoRoll {
     this.dying = [];
     this.detection = null;
     this.setRange(DEFAULT_LO, DEFAULT_HI);
+    this.paintGuides();
     this.track.style.transform = '';
   }
 
@@ -228,7 +231,11 @@ export class PianoRoll {
 
   /** 松开一个音：冻结时值并熄掉按住光晕 */
   private release(n: RollNote, now: number): void {
-    if (!n.end) n.end = now;
+    if (!n.end) {
+      n.end = now;
+      // 松手时把最终条长写死；之后逐帧 tick 不再反复改冻结条的宽度
+      n.el.style.width = `${Math.max(MIN_NOTE_PX, ((n.end - n.start) / 1000) * SPEED)}px`;
+    }
     n.held = false;
     n.el.classList.remove('pr-hold');
   }
@@ -236,7 +243,7 @@ export class PianoRoll {
   private spawn(midi: number, now: number): void {
     const el = document.createElement('div');
     el.innerHTML = '<span class="pr-lab"><b></b><i></i></span>';
-    const n: RollNote = { midi, start: now, end: 0, el, entering: false, held: true, degree: '', cls: '' };
+    const n: RollNote = { midi, start: now, end: 0, el, entering: false, held: true, degree: '', cls: '', tintSig: '' };
     el.style.left = `${(now / 1000) * SPEED}px`;
     // 新条必须当场定位：可见范围没变时 setRange 会提前返回、不会触发 relayout，
     // 那时若不给 top 它就会停在画布顶边（表现为"高音顶在最上方"）
@@ -271,11 +278,13 @@ export class PianoRoll {
   }
 
   private paint(n: RollNote): void {
-    n.el.className = `pr-bar ${n.cls}${n.entering ? ' pr-enter' : ''}${n.held ? ' pr-hold' : ''}`;
+    const cls = `pr-bar ${n.cls}${n.entering ? ' pr-enter' : ''}${n.held ? ' pr-hold' : ''}`;
+    if (n.el.className !== cls) n.el.className = cls;
     this.tint(n);
     const [deg, name] = n.el.firstElementChild!.children;
-    deg.textContent = n.degree;
-    name.textContent = displayName(n.midi, this.detection);
+    if (deg.textContent !== n.degree) deg.textContent = n.degree;
+    const nextName = displayName(n.midi, this.detection);
+    if (name.textContent !== nextName) name.textContent = nextName;
   }
 
   /**
@@ -290,6 +299,9 @@ export class PianoRoll {
     // 音区系数：E3 以下满浓度，往上线性变淡，C5 之后压到四成半
     const reg = Math.min(1, Math.max(0.45, 1 - (n.midi - 52) / 44));
     const a = role * (0.55 + 0.45 * reg);
+    const sig = `${a.toFixed(3)}|${isRoot ? 1 : 0}`;
+    if (sig === n.tintSig) return;
+    n.tintSig = sig;
     const el = n.el;
     el.style.setProperty('--pr-fill', `${(a * 100).toFixed(1)}%`);
     el.style.setProperty('--pr-line', `${(Math.min(1, a + 0.3) * 100).toFixed(1)}%`);
@@ -406,19 +418,35 @@ export class PianoRoll {
       this.rootBand.style.display = 'none';
     }
 
-    for (const t of this.sideTags) t.remove();
-    this.sideTags = [];
-    const addTag = (m: number, text: string, cls: string) => {
-      const s = document.createElement('span');
-      s.className = cls;
-      s.textContent = text;
-      s.style.top = `${midOf(m)}px`;
-      this.side.appendChild(s);
-      this.sideTags.push(s);
-    };
-    for (const m of this.cLines.keys()) addTag(m, `C${Math.floor(m / 12) - 1}`, 'pr-c');
-    if (lowestRoot !== undefined) addTag(lowestRoot, t(PIANO_ROLL_TAG_KEY.root), 'pr-tag');
-    if (isChord && d!.bass && d!.midis.length) addTag(d!.midis[0], t(PIANO_ROLL_TAG_KEY.bass), 'pr-tag');
+    // 复用已有右侧标签，只在内容或位置变化时更新，避免每次识别重排整列 DOM
+    const want = new Map<string, { midi: number; text: string; cls: string }>();
+    for (const m of this.cLines.keys()) {
+      want.set(`c:${m}`, { midi: m, text: `C${Math.floor(m / 12) - 1}`, cls: 'pr-c' });
+    }
+    if (lowestRoot !== undefined) {
+      want.set('root', { midi: lowestRoot, text: t(PIANO_ROLL_TAG_KEY.root), cls: 'pr-tag' });
+    }
+    if (isChord && d!.bass && d!.midis.length) {
+      want.set('bass', { midi: d!.midis[0], text: t(PIANO_ROLL_TAG_KEY.bass), cls: 'pr-tag' });
+    }
+    for (const [key, el] of this.sideTags) {
+      if (!want.has(key)) {
+        el.remove();
+        this.sideTags.delete(key);
+      }
+    }
+    for (const [key, item] of want) {
+      let el = this.sideTags.get(key);
+      if (!el) {
+        el = document.createElement('span');
+        this.side.appendChild(el);
+        this.sideTags.set(key, el);
+      }
+      if (el.className !== item.cls) el.className = item.cls;
+      if (el.textContent !== item.text) el.textContent = item.text;
+      const top = `${midOf(item.midi)}px`;
+      if (el.style.top !== top) el.style.top = top;
+    }
   }
 
   private tick = (_t: number, seq: number): void => {
@@ -427,10 +455,13 @@ export class PianoRoll {
       const now = performance.now();
       const nowX = this.width - SIDE;
       const shift = (now / 1000) * SPEED;
-      this.track.style.transform = `translateX(${nowX - shift}px)`;
+      this.track.style.transform = `translate3d(${nowX - shift}px, 0, 0)`;
       let removed = false;
       for (const [midi, n] of this.notes) {
-        n.el.style.width = `${Math.max(MIN_NOTE_PX, ((n.end || now) - n.start) / 1000 * SPEED)}px`;
+        // 只有仍按住的条需要逐帧增长；松手后的条在 release() 里已定长，避免每帧重排
+        if (!n.end) {
+          n.el.style.width = `${Math.max(MIN_NOTE_PX, ((now - n.start) / 1000) * SPEED)}px`;
+        }
         if (n.end && (n.end / 1000) * SPEED - shift + nowX < -8) {
           n.el.remove();
           this.notes.delete(midi);

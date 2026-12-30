@@ -126,7 +126,15 @@ const memCache = new Map(); // `${path}|${stamp}` → Buffer
 
 function readSidecar(file, stamp, enc) {
   const path = `${file}.${enc === 'br' ? 'br' : 'gz'}`;
-  const key = `${path}|${stamp}`;
+  let side;
+  try {
+    side = statSync(path);
+  } catch {
+    return null;
+  }
+  // 侧车比源文件旧说明是上一次构建残留的，宁可不走它，也不能把旧入口发出去
+  if (side.mtimeMs < stamp) return null;
+  const key = `${path}|${side.mtimeMs}|${side.size}`;
   const hit = memCache.get(key);
   if (hit) return hit;
   let body;

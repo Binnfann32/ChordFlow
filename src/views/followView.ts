@@ -184,6 +184,9 @@ export class FollowView {
   private cycleStart = 0;
   private cycleEnd = 0;
   private cycleOrigin = 0;
+  /** 视觉播放时钟：用 performance.now 补帧，再缓慢贴回音频时钟，避免音频回调块让卷帘一顿一顿 */
+  private visualAudioTime = 0;
+  private lastVisualPerf = 0;
   /** 预备拍起点：全局节拍器在响时会先对齐到它的下一拍 */
   private countInStart = 0;
   /** 预备拍拍长：对齐节拍器时取节拍器 BPM，否则取跟弹自身速度 */
@@ -206,6 +209,17 @@ export class FollowView {
   private windowStart = 0;
   private windowBeats = 16;
   private lastActiveSignature = '';
+  /** 全曲音域与最长时值：载入/换轨时算一次，避免逐帧对整首曲子做 Math.min/max 和全量回扫 */
+  private minNoteMidi = 21;
+  private maxNoteMidi = 108;
+  private maxNoteDurationBeats = 0;
+  /** 画布 CSS 尺寸缓存：只在 ResizeObserver 触发时更新，逐帧绘制不再读 clientWidth/clientHeight 触发布局 */
+  private canvasW = 0;
+  private canvasH = 0;
+  /** 顶部拍点文字的刷新节流：文字不是逐帧动画，10Hz 已足够跟手，避免每帧改文本触发布局 */
+  private lastProgressPaint = 0;
+  /** 覆盖层（播放头 / 循环边界）的重绘签名：内容没变就不清空重画整张画布 */
+  private overlaySig = '';
 
   private readonly roll: HTMLCanvasElement;
   private readonly overlay: HTMLCanvasElement;
@@ -225,7 +239,10 @@ export class FollowView {
     this.overlay = $<HTMLCanvasElement>('follow-overlay');
     this.rollCtx = this.roll.getContext('2d')!;
     this.overlayCtx = this.overlay.getContext('2d')!;
-    this.resizeObserver = new ResizeObserver(() => this.draw());
+    this.resizeObserver = new ResizeObserver(() => {
+      this.measureCanvas();
+      this.draw();
+    });
     this.resizeObserver.observe($('follow-canvas-wrap'));
     this.bindControls();
     this.syncSplitUI();
@@ -668,6 +685,7 @@ export class FollowView {
     this.notes = this.trackNotes()
       .slice()
       .sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
+    this.cacheNoteMetrics();
     this.rebuildHands();
     this.lastActiveSignature = '';
     this.resetJudgment();
@@ -690,6 +708,27 @@ export class FollowView {
     for (const id of ['follow-loop-a', 'follow-loop-b']) {
       $<HTMLInputElement>(id).disabled = !this.loopEnabled;
     }
+  }
+
+  /** 把整首曲子的音域与最长时值缓存下来，逐帧只处理窗口附近的音符 */
+  private cacheNoteMetrics(): void {
+    if (this.notes.length === 0) {
+      this.minNoteMidi = 21;
+      this.maxNoteMidi = 108;
+      this.maxNoteDurationBeats = 0;
+      return;
+    }
+    let min = 127;
+    let max = 0;
+    let maxDur = 0;
+    for (const n of this.notes) {
+      if (n.midi < min) min = n.midi;
+      if (n.midi > max) max = n.midi;
+      if (n.durationBeats > maxDur) maxDur = n.durationBeats;
+    }
+    this.minNoteMidi = Math.max(21, min - 2);
+    this.maxNoteMidi = Math.min(108, max + 2);
+    this.maxNoteDurationBeats = Math.max(0, maxDur);
   }
 
   /**
@@ -1002,6 +1041,8 @@ export class FollowView {
     }
     this.nextEvent = this.firstIndexAtOrAfter(resumeBeat);
     this.previewBeat = resumeBeat;
+    this.visualAudioTime = this.engine.getAudioTime();
+    this.lastVisualPerf = performance.now();
     this.playing = true;
     this.setTransport('playing');
 
@@ -1214,20 +1255,50 @@ export class FollowView {
     // 用户若在控制舱手动开启节拍器，由全局节拍器自行发声。
   }
 
+  /**
+   * 逐帧推进视觉时钟：音频时钟在部分设备上按缓冲块跳变，直接拿来定位会让滚动看起来掉帧。
+   * 这里用高精度帧间隔向前推，再向真实音频时间缓慢收敛；偏差过大（卡顿/切后台）就直接对齐。
+   */
+  private advanceVisualClock(): void {
+    const audio = this.engine.getAudioTime();
+    const perf = performance.now();
+    if (this.lastVisualPerf <= 0) {
+      this.visualAudioTime = audio;
+      this.lastVisualPerf = perf;
+      return;
+    }
+    const elapsed = Math.min(0.1, Math.max(0, (perf - this.lastVisualPerf) / 1000));
+    this.lastVisualPerf = perf;
+    this.visualAudioTime += elapsed;
+    const drift = audio - this.visualAudioTime;
+    if (Math.abs(drift) > 0.12) {
+      this.visualAudioTime = audio;
+    } else {
+      this.visualAudioTime += drift * 0.08;
+    }
+  }
+
   private tick(): void {
     if (!this.playing) return;
-    this.scrollWindow();
-    // 判定色带黄→绿渐变与红闪都依赖逐帧重绘；卷帘本身很轻，直接每帧画。
-    this.drawRoll();
-    this.drawOverlay();
-    this.updateText();
-    this.syncKeyboard();
+    this.advanceVisualClock();
+    // 一帧只读一次音频时钟，滚动、判定色、覆盖层、进度文案与琴键目标共用同一个拍点
+    const beat = this.currentBeat();
+    this.scrollWindow(beat);
+    // 判定色带黄→绿渐变与红闪都依赖逐帧重绘；每帧只画窗口内可见的音符。
+    this.drawRoll(beat);
+    this.drawOverlay(beat);
+    const frameMs = performance.now();
+    if (frameMs - this.lastProgressPaint >= 100) {
+      this.lastProgressPaint = frameMs;
+      this.updateText(beat);
+    }
+    this.syncKeyboard(beat);
     this.raf = requestAnimationFrame(() => this.tick());
   }
 
   private currentBeat(): number {
     if (!this.playing || !this.song) return this.previewBeat;
-    const now = this.engine.getAudioTime();
+    const now = this.visualAudioTime || this.engine.getAudioTime();
     if (now < this.cycleOrigin) return this.cycleStart;
     const elapsed = (now - this.cycleOrigin) * this.effectiveSpeed() / this.tempoFactor();
     const target = secondsAtBeat(this.song, this.cycleStart) + elapsed;
@@ -1237,9 +1308,11 @@ export class FollowView {
   /** 当前拍仍在发声的音符（带下标：左右手归属按音符下标索引） */
   private activeEntries(beat: number): Array<[number, MidiNote]> {
     const out: Array<[number, MidiNote]> = [];
-    for (const [id, n] of this.notes.entries()) {
+    const from = this.firstIndexAtOrAfter(beat - this.maxNoteDurationBeats - 1e-6);
+    for (let i = from; i < this.notes.length; i++) {
+      const n = this.notes[i];
       if (n.startBeat > beat) break;
-      if (n.startBeat + n.durationBeats > beat) out.push([id, n]);
+      if (n.startBeat + n.durationBeats > beat) out.push([i, n]);
     }
     return out;
   }
@@ -1248,8 +1321,8 @@ export class FollowView {
    * 琴键目标：左右手主题色 + （全局指法参考开启时）指号徽章。
    * 跟弹的黄/绿/红判定色只在卷帘上出现，琴键不再承担进度反馈。
    */
-  private syncKeyboard(): void {
-    const active = this.activeEntries(this.currentBeat());
+  private syncKeyboard(beatOverride?: number): void {
+    const active = this.activeEntries(beatOverride ?? this.currentBeat());
     const lh: number[] = [];
     const rh: number[] = [];
     for (const [id, n] of active) {
@@ -1404,19 +1477,31 @@ export class FollowView {
     return `rgba(${COLOR_PENDING[0]},${COLOR_PENDING[1]},${COLOR_PENDING[2]},${pulse})`;
   }
 
-  private scrollWindow(): void {
+  private scrollWindow(beatOverride?: number): void {
     if (!this.song) return;
-    const beat = this.currentBeat();
+    const beat = beatOverride ?? this.currentBeat();
     const start = clamp(beat - this.windowBeats * 0.25, 0, Math.max(0, this.song.totalBeats - this.windowBeats));
     // 逐帧跟随（不再按半拍跳格）；实际重绘由 tick 统一驱动，避免一帧画两次。
     if (Math.abs(start - this.windowStart) < 0.001) return;
     this.windowStart = start;
   }
 
+  /** 只在尺寸真正变化时量一次画布，避免每帧读取布局尺寸 */
+  private measureCanvas(): void {
+    const wrap = $('follow-canvas-wrap');
+    const w = Math.max(1, wrap.clientWidth);
+    const h = Math.max(1, wrap.clientHeight);
+    if (w !== this.canvasW || h !== this.canvasH) {
+      this.canvasW = w;
+      this.canvasH = h;
+    }
+  }
+
   private resizeCanvas(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): { w: number; h: number } {
+    if (this.canvasW <= 0 || this.canvasH <= 0) this.measureCanvas();
+    const w = this.canvasW;
+    const h = this.canvasH;
     const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, canvas.clientWidth);
-    const h = Math.max(1, canvas.clientHeight);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -1431,7 +1516,7 @@ export class FollowView {
     this.updateText();
   }
 
-  private drawRoll(): void {
+  private drawRoll(beatOverride?: number): void {
     const ctx = this.rollCtx;
     const { w, h } = this.resizeCanvas(this.roll, ctx);
     ctx.clearRect(0, 0, w, h);
@@ -1447,13 +1532,14 @@ export class FollowView {
     const span = this.windowBeats;
     const total = Math.max(1, this.song.totalBeats);
     this.windowStart = clamp(start, 0, Math.max(0, total - span));
+    const viewEnd = this.windowStart + span;
 
-    const minMidi = Math.max(21, Math.min(...this.notes.map((n) => n.midi)) - 2);
-    const maxMidi = Math.min(108, Math.max(...this.notes.map((n) => n.midi)) + 2);
+    const minMidi = this.minNoteMidi;
+    const maxMidi = this.maxNoteMidi;
     const midiSpan = Math.max(12, maxMidi - minMidi);
     const yOf = (midi: number): number => ((maxMidi - midi) / midiSpan) * (h - 18) + 9;
     const xOf = (beat: number): number => ((beat - this.windowStart) / span) * w;
-    const judgeBeat = this.playing ? this.currentBeat() : this.previewBeat;
+    const judgeBeat = beatOverride ?? (this.playing ? this.currentBeat() : this.previewBeat);
     const nowMs = performance.now();
 
     // 循环区间
@@ -1464,44 +1550,59 @@ export class FollowView {
       ctx.fillRect(Math.max(0, x1), 0, Math.min(w, x2) - Math.max(0, x1), h);
     }
 
-    // 拍线 / 小节线
+    // 拍线 / 小节线：普通拍合并成一条路径、小节线合并成一条路径，减少每帧 stroke 次数
     const sig = timeSignatureAt(this.song, this.windowStart);
     const barBeats = Math.max(1, sig.beats * (4 / sig.beatType));
     const firstBar = Math.floor(this.windowStart / barBeats) * barBeats;
-    for (let b = firstBar; b <= this.windowStart + span + 1e-6; b += 1) {
+    const barXs: Array<[number, string]> = [];
+    ctx.strokeStyle = grid;
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    for (let b = firstBar; b <= viewEnd + 1e-6; b += 1) {
       if (b < 0 || b > total) continue;
       const x = xOf(b);
       if (x < -1 || x > w + 1) continue;
-      const isBar = Math.abs(b / barBeats - Math.round(b / barBeats)) < 1e-6;
-      ctx.strokeStyle = isBar ? barGrid : grid;
-      ctx.lineWidth = isBar ? 1 : 0.5;
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-      if (isBar) {
-        ctx.fillStyle = text;
-        ctx.font = '10px system-ui, sans-serif';
-        ctx.fillText(String(Math.round(b / barBeats) + 1), x + 3, 11);
+      if (Math.abs(b / barBeats - Math.round(b / barBeats)) < 1e-6) {
+        barXs.push([x, String(Math.round(b / barBeats) + 1)]);
+      } else {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
       }
     }
+    ctx.stroke();
+    if (barXs.length > 0) {
+      ctx.strokeStyle = barGrid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const [x] of barXs) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+      }
+      ctx.stroke();
+      ctx.fillStyle = text;
+      ctx.font = '10px system-ui, sans-serif';
+      for (const [x, label] of barXs) ctx.fillText(label, x + 3, 11);
+    }
 
-    // 音符
-    for (const [id, n] of this.notes.entries()) {
+    // 音符：只遍历窗口附近可能可见的区间，不再每帧扫描整首曲子
+    const noteH = Math.max(3, Math.min(9, ((h - 18) / midiSpan) * 0.8));
+    const from = this.firstIndexAtOrAfter(this.windowStart - this.maxNoteDurationBeats - 1e-6);
+    for (let id = from; id < this.notes.length; id++) {
+      const n = this.notes[id];
+      if (n.startBeat > viewEnd) break;
       const x = xOf(n.startBeat);
       const nw = Math.max(2, (n.durationBeats / span) * w);
       if (x + nw < 0 || x > w) continue;
       const y = yOf(n.midi);
-      const nh = Math.max(3, Math.min(9, (h - 18) / midiSpan * 0.8));
       const left = Math.max(0, x);
       const rw = Math.min(w, x + nw) - left;
       if (rw <= 0) continue;
-      const radius = Math.min(3, nh / 2, rw / 2);
+      const radius = Math.min(3, noteH / 2, rw / 2);
       const isLeft = this.handOf.get(id) === 'lh';
       ctx.fillStyle = isLeft ? lhColor : rhColor;
       ctx.globalAlpha = 0.55 + n.velocity * 0.4;
       ctx.beginPath();
-      ctx.roundRect(left, y - nh / 2, rw, nh, radius);
+      ctx.roundRect(left, y - noteH / 2, rw, noteH, radius);
       ctx.fill();
       ctx.globalAlpha = 1;
 
@@ -1510,22 +1611,34 @@ export class FollowView {
       if (judgeColor) {
         ctx.fillStyle = judgeColor;
         ctx.beginPath();
-        ctx.roundRect(left, y - nh / 2, rw, nh, radius);
+        ctx.roundRect(left, y - noteH / 2, rw, noteH, radius);
         ctx.fill();
       }
     }
   }
 
-  private drawOverlay(): void {
+  private drawOverlay(beatOverride?: number): void {
     const ctx = this.overlayCtx;
     const { w, h } = this.resizeCanvas(this.overlay, ctx);
-    ctx.clearRect(0, 0, w, h);
-    if (!this.song) return;
+    if (!this.song) {
+      if (this.overlaySig !== '') {
+        this.overlaySig = '';
+        ctx.clearRect(0, 0, w, h);
+      }
+      return;
+    }
     const start = this.windowStart;
     const span = this.windowBeats;
     const xOf = (beat: number): number => ((beat - start) / span) * w;
-    const beat = this.currentBeat();
+    const beat = beatOverride ?? this.currentBeat();
     const x = xOf(beat);
+    const loopA = this.loopEnabled ? xOf(this.aBeat) : NaN;
+    const loopB = this.loopEnabled ? xOf(this.bBeat) : NaN;
+    // 播放头在滚动区间内通常固定在 25% 处；只要覆盖层内容没挪动，就不重画第二块画布
+    const sig = `${w}|${h}|${x.toFixed(2)}|${this.loopEnabled ? `${loopA.toFixed(2)},${loopB.toFixed(2)}` : ''}`;
+    if (sig === this.overlaySig) return;
+    this.overlaySig = sig;
+    ctx.clearRect(0, 0, w, h);
     if (x >= 0 && x <= w) {
       ctx.strokeStyle = 'rgba(20,200,206,0.9)';
       ctx.lineWidth = 1.5;
@@ -1542,11 +1655,9 @@ export class FollowView {
       ctx.fill();
     }
     if (this.loopEnabled) {
-      const a = xOf(this.aBeat);
-      const b = xOf(this.bBeat);
       ctx.strokeStyle = 'rgba(20,200,206,0.55)';
       ctx.lineWidth = 1;
-      for (const px of [a, b]) {
+      for (const px of [loopA, loopB]) {
         if (px < 0 || px > w) continue;
         ctx.beginPath();
         ctx.moveTo(px, 0);
@@ -1556,36 +1667,39 @@ export class FollowView {
     }
   }
 
-  private updateText(): void {
+  private updateText(beatOverride?: number): void {
     const progress = $('follow-progress');
+    const setProgress = (text: string): void => {
+      if (progress.textContent !== text) progress.textContent = text;
+    };
     if (!this.song) {
-      progress.textContent = t('follow.file');
+      setProgress(t('follow.file'));
       return;
     }
     if (this.playing) {
-      const now = this.engine.getAudioTime();
+      const now = this.visualAudioTime || this.engine.getAudioTime();
       if (this.alignToMetronome && now < this.countInStart) {
-        progress.textContent = t('app.aligning-to-the-next');
+        setProgress(t('app.aligning-to-the-next'));
         return;
       }
       if (now < this.cycleOrigin) {
         const remain = Math.max(1, Math.ceil((this.cycleOrigin - now) / this.countInSpb));
-        progress.textContent = t('follow.count-in-beats-then', String(remain));
+        setProgress(t('follow.count-in-beats-then', String(remain)));
         return;
       }
     }
-    const beat = this.currentBeat();
+    const beat = beatOverride ?? this.currentBeat();
     const sig = timeSignatureAt(this.song, beat);
     const barBeats = Math.max(1, sig.beats * (4 / sig.beatType));
     const bar = Math.floor(beat / barBeats) + 1;
     const beatInBar = ((beat % barBeats) + barBeats) % barBeats;
-    progress.textContent = t('follow.bar-beat-beats',
+    setProgress(t('follow.bar-beat-beats',
       String(bar),
       beatInBar.toFixed(1),
       String(barBeats),
       String(Math.round(beat * 10) / 10),
       String(Math.round(this.song.totalBeats * 10) / 10)
-    );
+    ));
   }
 
   /** 跟弹提示只承担错误/缺失反馈；空态与导入成功不占行 */
