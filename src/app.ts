@@ -48,6 +48,7 @@ import {
   checkIn,
   recordResult,
   statsSnapshot,
+  today,
   weekCheckIns,
 } from './stats';
 import {
@@ -479,7 +480,9 @@ class Trainer implements SettingsHost {
     // tr(p.name) 会在调用时被固化成中文名，即使之后 toast 按新语言重放也改不回来；
     // 且恢复状态并非用户主动切换，本就不该弹「已切换」。节拍器引导等 setLocale 之后再补
     this.setMode(this.state.lastMode, { skipProgMetronomeHint: true, skipProgSwitchToast: true });
+    this.restoreTimerProgress();
     this.updateTimerDisplay();
+    this.updateTimerToggle();
     // 初始待激活态：呼吸脉冲引导新手完成首次点击
     this.updateAudioStatus('idle');
     this.initActivationRetry();
@@ -5410,6 +5413,15 @@ class Trainer implements SettingsHost {
 
     // 计时器：数字本身即触发器，悬停显示当前状态对应的隐性操作
     $('timer-trigger').addEventListener('click', () => this.toggleTimer());
+    // 刷新 / 关闭标签页或切到后台时立即保存当天精确进度
+    const flushTimerProgress = () => {
+      this.syncTimerState();
+      this.persist();
+    };
+    window.addEventListener('pagehide', flushTimerProgress);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushTimerProgress();
+    });
 
     // 编辑器弹窗：显隐交给浮层控制器，内容渲染与保存交给编辑器视图
     this.popovers.register({
@@ -6099,12 +6111,63 @@ class Trainer implements SettingsHost {
     if (!this.timerRunning && this.timerRemaining > 0) this.startTimer(true);
   }
 
+  private restoreTimerProgress(): void {
+    const day = today();
+    this.timerRunning = false;
+    this.timerAutoPaused = false;
+    if (this.state.timerDay !== day) {
+      // 日期翻页：昨日进度作废，回到完整 30:00
+      this.timerRemaining = 1800;
+      this.state.timerDay = day;
+      this.state.timerRemaining = 1800;
+      this.state.timerRunning = false;
+      this.state.timerAutoPaused = false;
+      return;
+    }
+    const saved = this.state.timerRemaining;
+    if (!(saved > 0 && saved <= 1800)) {
+      this.timerRemaining = 1800;
+      this.state.timerRemaining = 1800;
+      this.state.timerRunning = false;
+      this.state.timerAutoPaused = false;
+      return;
+    }
+    this.timerRemaining = Math.round(saved);
+    this.timerAutoPaused = this.state.timerAutoPaused && this.timerRemaining < 1800;
+    if (this.state.timerRunning) {
+      // 刷新前正在倒计时：从保存的剩余秒数继续走，而不是重置成 30:00
+      this.timerRunning = true;
+      this.timerAutoPaused = false;
+      this.lastPracticeActivityAt = performance.now();
+      if (this.timerInterval) clearInterval(this.timerInterval);
+      this.timerInterval = setInterval(() => this.tickTimer(), 1000);
+    }
+  }
+
+  /** 把倒计时当前进度写进状态，刷新或次日重启后按日期恢复/重置 */
+  private syncTimerState(): void {
+    this.state.timerDay = today();
+    this.state.timerRemaining = this.timerRemaining;
+    this.state.timerRunning = this.timerRunning;
+    this.state.timerAutoPaused = this.timerAutoPaused;
+  }
+
   private startTimer(auto: boolean): void {
+    const day = today();
+    if (this.state.timerDay !== day) {
+      // 跨日后第一次起表：清掉昨日进度，从完整 30:00 重新开始
+      this.timerRemaining = 1800;
+      this.sessionNotes = 0;
+      this.sessionWrong = 0;
+      this.updateTimerDisplay();
+    }
     this.timerRunning = true;
     this.timerAutoPaused = false;
     if (this.timerInterval) clearInterval(this.timerInterval);
     this.timerInterval = setInterval(() => this.tickTimer(), 1000);
     if (auto) this.flashTimerDisplay();
+    this.syncTimerState();
+    this.persist();
     this.updateTimerToggle();
   }
 
@@ -6113,6 +6176,8 @@ class Trainer implements SettingsHost {
     this.timerAutoPaused = auto;
     if (this.timerInterval) clearInterval(this.timerInterval);
     this.timerInterval = null;
+    this.syncTimerState();
+    this.persist();
     this.updateTimerToggle();
   }
 
@@ -6138,11 +6203,18 @@ class Trainer implements SettingsHost {
     this.timerRemaining = 1800;
     this.sessionNotes = 0;
     this.sessionWrong = 0;
+    this.syncTimerState();
+    this.persist();
     this.updateTimerDisplay();
     this.updateTimerToggle();
   }
 
   private tickTimer(): void {
+    // 页面跨过零点仍开着：日期翻页后自动重置为新的一天
+    if (this.state.timerDay !== today()) {
+      this.resetTimer();
+      return;
+    }
     // 连续闲置自动暂停：还有键按着（长音）不算闲置；松键/踏板已在各处刷新活动时刻
     if (
       this.held.size === 0 &&
@@ -6153,6 +6225,9 @@ class Trainer implements SettingsHost {
     }
     this.timerRemaining--;
     addPracticeSecond();
+    this.state.timerRemaining = this.timerRemaining;
+    // 每 5 秒落一次本地存档；刷新/关闭页面时还会在 pagehide 里补一次精确值
+    if (this.timerRemaining % 5 === 0) this.persist();
     this.updateTimerDisplay();
     if (this.timerRemaining <= 0) {
       // 结算本轮粗略正确率，随报告模态窗一起展示

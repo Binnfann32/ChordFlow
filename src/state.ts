@@ -64,6 +64,11 @@ export interface AppState {
   podPinned: boolean;
   /** 计时器在屏幕上的停靠位置（视口像素），null = 默认左上角 */
   timerPosition: { x: number; y: number } | null;
+  /** 今日 30 分钟倒计时进度：日期（本地 YYYY-MM-DD）+ 剩余秒数；跨日自动重置 */
+  timerDay: string;
+  timerRemaining: number;
+  timerRunning: boolean;
+  timerAutoPaused: boolean;
   locale: Locale; // 界面语言
   timbre: Timbre; // 演示与演奏音色
   keyboardSize: 25 | 37 | 49 | 61 | 88;
@@ -133,6 +138,10 @@ export const DEFAULT_STATE: AppState = {
   uiScale: 1,
   podPinned: true,
   timerPosition: null,
+  timerDay: '',
+  timerRemaining: 1800,
+  timerRunning: false,
+  timerAutoPaused: false,
   locale: 'chs',
   timbre: 'rhodes',
   keyboardSize: 61,
@@ -294,6 +303,13 @@ function parseState(raw: Record<string, unknown>): AppState {
         parsed.timerPosition && Number.isFinite(parsed.timerPosition.x) && Number.isFinite(parsed.timerPosition.y)
           ? { x: parsed.timerPosition.x, y: parsed.timerPosition.y }
           : null,
+      timerDay: typeof parsed.timerDay === 'string' ? parsed.timerDay : '',
+      timerRemaining: (() => {
+        const n = Number(parsed.timerRemaining);
+        return Number.isFinite(n) ? clamp(Math.round(n), 0, 1800) : 1800;
+      })(),
+      timerRunning: parsed.timerRunning === true,
+      timerAutoPaused: parsed.timerAutoPaused === true,
       // 旧版语言码迁移：zh-CN → chs、en-US → en（与 i18n.normalizeLocaleCode 保持一致）
       locale:
         typeof parsed.locale === 'string' && parsed.locale

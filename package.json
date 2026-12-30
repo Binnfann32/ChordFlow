@@ -1,7 +1,7 @@
 {
   "name": "chordflow",
   "private": true,
-  "version": "2.13.1",
+  "version": "2.14.0",
   "license": "MIT",
   "type": "module",
   "description": "ChordFlow（和声流 / 和弦流动）—— 让和弦进行如水般流动。本地离线 MIDI 和弦训练器。",
