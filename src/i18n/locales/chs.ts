@@ -408,7 +408,7 @@ export const chs = {
   'app.next-voicing': '下一手型',
   'app.nice-you-got': '漂亮！你找到感觉了。顺其和弦！',
   'app.not-at-recommended-bpm': '推荐 BPM：{0}，目前未按推荐 BPM 播放',
-  'app.not-sure-what-you-re-playing': '不知道在弹的是什么？没关系，你只需要跟着感觉走，我会告诉你。',
+  'app.not-sure-what-you-re-playing': '不确定自己在弹什么？没关系，你只管弹，我来猜。',
   'app.notated-dynamics-leave': '记谱力度；懒得设就让系统猜。',
   'app.note-whatever-finger': '单音：顺手哪根指都行。',
   'app.notes': '音名：',

@@ -288,8 +288,8 @@ const LEGACY_V1_EN: Record<string, string> = {
     '具体性质': 'Exact quality',
     '根音': 'Root',
     '低音': 'Bass',
-    '不知道在弹的是什么？没关系，你只需要跟着感觉走，我会告诉你。':
-      "Not sure what you're playing? That's fine — follow your instincts and I'll tell you what it is.",
+    '不确定自己在弹什么？没关系，你只管弹，我来猜。':
+      "Aimlessly? Wanna go with the flow? That's fine — I'll help you figure out what you're playin' right now.",
     '全部性质': 'All qualities',
     '转位：开': 'Inversions: On',
     '转位：关': 'Inversions: Off',
