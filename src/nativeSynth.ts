@@ -20,8 +20,8 @@
 
 /** Sampler / 合成器共用的最小发声接口 */
 export interface NoteSource {
-  triggerAttackRelease(note: string, duration: number, time?: number, velocity?: number): void;
-  triggerAttack(note: string, time?: number, velocity?: number): void;
+  triggerAttackRelease(note: string, duration: number, time?: number, velocity?: number, pan?: number): void;
+  triggerAttack(note: string, time?: number, velocity?: number, pan?: number): void;
   triggerRelease(note: string, time?: number): void;
   releaseAll(): void;
   /** 可选：触键瞬间的失谐扫动（正弦软垫的 VCO 呼吸感） */
@@ -104,8 +104,12 @@ const FAT_SCALE = FAT_COUNT * Math.pow(10, (-6 - FAT_COUNT * 1.1) / 20);
  * 4ms 远小于 Tone 默认 100ms 的 lookAhead，延迟可忽略。
  */
 const MIN_LEAD = 0.004;
-/** 每个声像档位最多保留的常驻声部数；超出时复用最早空闲的那个 */
-const MAX_VOICES = 16;
+/** 单个合成器音色最多保留的常驻声部数；超出时平滑淡出最早空闲的那个 */
+const MAX_VOICES = 32;
+/** 声部完全闲置后延迟回收的时间（秒） */
+const IDLE_TRIM_GRACE = 0.6;
+/** 抢占声部时的淡出长度（秒），避免硬切造成的 click */
+const STEAL_FADE = 0.006;
 
 const SEMITONES: Record<string, number> = {
   C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, F: 5,
@@ -173,6 +177,7 @@ interface Voice {
   note: string;
   oscs: OscillatorNode[];
   gain: GainNode;
+  panner: StereoPannerNode;
   /** 仅减法铜管等配置滤波器的音色持有 */
   filter?: BiquadFilterNode;
   /** 该声部的稳态截止，供提前排程的释音使用 */
@@ -211,6 +216,7 @@ export class NativeWavetableSynth implements NoteSource {
   private readonly held = new Map<string, Voice>();
   /** 声部池：振荡器常驻运行，按键只做参数自动化，不再创建 / 销毁节点 */
   private readonly pool: Voice[] = [];
+  private trimTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: NativeSynthOptions) {
     this.ctx = options.ctx;
@@ -247,6 +253,9 @@ export class NativeWavetableSynth implements NoteSource {
   private createVoice(): Voice {
     const gain = this.ctx.createGain();
     gain.gain.value = 0;
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = 0;
+    panner.connect(this.destination);
     let filter: BiquadFilterNode | undefined;
     if (this.filterCfg) {
       filter = this.ctx.createBiquadFilter();
@@ -255,7 +264,7 @@ export class NativeWavetableSynth implements NoteSource {
       filter.frequency.value = this.filterCfg.sustainMin;
       filter.connect(gain);
     }
-    gain.connect(this.destination);
+    gain.connect(panner);
     let brightGain: GainNode | undefined;
     const brightOscs: OscillatorNode[] = [];
     if (this.brightWaves.length) {
@@ -295,6 +304,7 @@ export class NativeWavetableSynth implements NoteSource {
       brightGain,
       brightLevel: 0,
       gain,
+      panner,
       filter,
       peak: 0,
       startAt: 0,
@@ -304,13 +314,14 @@ export class NativeWavetableSynth implements NoteSource {
     };
   }
 
-  /** 取一个已释音完毕的声部；池子空了才新建，超出上限时抢占最早空闲的那个 */
-  private acquireVoice(note: string, at: number): Voice {
+  /** 取一个已释音完毕的声部；池子空了才新建，超出上限时对最早的声部做短暂淡出再复用 */
+  private acquireVoice(note: string, at: number, pan: number): Voice {
     let voice = this.pool.find((v) => v.busyUntil <= at);
     if (!voice) {
       if (this.pool.length >= MAX_VOICES) {
         voice = this.pool.reduce((a, b) => (a.busyUntil <= b.busyUntil ? a : b));
         if (this.held.get(voice.note) === voice) this.held.delete(voice.note);
+        this.fadeOutForSteal(voice, at);
       } else {
         voice = this.createVoice();
         this.pool.push(voice);
@@ -344,12 +355,92 @@ export class NativeWavetableSynth implements NoteSource {
     const g = voice.gain.gain;
     g.cancelScheduledValues(at);
     g.setValueAtTime(0, at);
+    const p = voice.panner.pan;
+    p.cancelScheduledValues(at);
+    p.setValueAtTime(Math.min(1, Math.max(-1, pan)), at);
     if (voice.filter && this.filterCfg) {
-      const p = voice.filter.frequency;
-      p.cancelScheduledValues(at);
-      p.setValueAtTime(this.filterCfg.sustainMin, at);
+      const fp = voice.filter.frequency;
+      fp.cancelScheduledValues(at);
+      fp.setValueAtTime(this.filterCfg.sustainMin, at);
     }
     return voice;
+  }
+
+  /** 抢占正在发声 / 释放尾段中的声部：在起始点前做几毫秒淡出，避免硬切跳变 */
+  private fadeOutForSteal(voice: Voice, at: number): void {
+    const now = this.ctx.currentTime;
+    const fadeEnd = Math.max(now + 0.001, at - 0.001);
+    const fadeFrom = Math.max(now, fadeEnd - STEAL_FADE);
+    const fade = (param: AudioParam | undefined): void => {
+      if (!param) return;
+      try {
+        param.cancelAndHoldAtTime(fadeFrom);
+      } catch {
+        param.cancelScheduledValues(fadeFrom);
+      }
+      param.linearRampToValueAtTime(0, fadeEnd);
+    };
+    fade(voice.gain.gain);
+    fade(voice.brightGain?.gain);
+    voice.released = true;
+    voice.releaseAt = fadeEnd;
+    voice.busyUntil = fadeEnd;
+  }
+
+  /** 为下一次清理挂定时器：让完全闲置的振荡器不再长期占用音频线程 */
+  private scheduleIdleTrim(): void {
+    if (this.trimTimer !== null) {
+      window.clearTimeout(this.trimTimer);
+      this.trimTimer = null;
+    }
+    if (this.pool.length === 0) return;
+    const now = this.ctx.currentTime;
+    let maxEnd = now;
+    for (const voice of this.pool) {
+      if (Number.isFinite(voice.busyUntil)) maxEnd = Math.max(maxEnd, voice.busyUntil);
+    }
+    const delay = Math.max(250, (maxEnd - now + IDLE_TRIM_GRACE) * 1000);
+    this.trimTimer = window.setTimeout(() => {
+      this.trimTimer = null;
+      this.trimIdleVoices();
+    }, delay);
+  }
+
+  /** 回收已静音且不再被按住的声部；仍按住的声部保留，等松键后再回收 */
+  private trimIdleVoices(): void {
+    const now = this.ctx.currentTime;
+    const heldVoices = new Set(this.held.values());
+    const keep: Voice[] = [];
+    for (const voice of this.pool) {
+      if (heldVoices.has(voice) || voice.busyUntil > now + 0.05) {
+        keep.push(voice);
+      } else {
+        this.disposeVoice(voice);
+      }
+    }
+    this.pool.length = 0;
+    this.pool.push(...keep);
+    // 只被按住的声部保留时不需要空转定时器：松键调用 scheduleRelease 时会重新挂上
+    if (keep.some((v) => Number.isFinite(v.busyUntil) && v.busyUntil > now)) this.scheduleIdleTrim();
+  }
+
+  private disposeVoice(voice: Voice): void {
+    try {
+      for (const osc of voice.oscs) {
+        osc.stop();
+        osc.disconnect();
+      }
+      for (const osc of voice.brightOscs) {
+        osc.stop();
+        osc.disconnect();
+      }
+      voice.brightGain?.disconnect();
+      voice.filter?.disconnect();
+      voice.gain.disconnect();
+      voice.panner.disconnect();
+    } catch {
+      /* 已停止或已断开的节点重复清理时忽略 */
+    }
   }
 
   /** 铜管特有的滤波器包络：低起点 → 快速冲到明亮峰值 → 回落到力度决定的稳态 */
@@ -437,6 +528,7 @@ export class NativeWavetableSynth implements NoteSource {
     }
     // 声部保留在池中，等释音完全收敛后才允许被下一个音复用
     voice.busyUntil = fadeAt + this.env.release + 0.05;
+    this.scheduleIdleTrim();
   }
 
   /** 把排程时间钳到「当前音频时间 + MIN_LEAD」，避免线性斜坡被跳过一段 */
@@ -444,13 +536,13 @@ export class NativeWavetableSynth implements NoteSource {
     return Math.max(at, this.ctx.currentTime + MIN_LEAD);
   }
 
-  triggerAttack(note: string, time?: number, velocity = 1): void {
+  triggerAttack(note: string, time?: number, velocity = 1, pan = 0): void {
     const at = this.safeTime(time ?? this.ctx.currentTime);
     const old = this.held.get(note);
     if (old && !old.released) {
       this.scheduleRelease(old, at, envelopeValueAt(at - old.startAt, old.peak, this.env));
     }
-    const voice = this.acquireVoice(note, at);
+    const voice = this.acquireVoice(note, at, pan);
     this.scheduleAttack(voice, at, velocity);
     this.held.set(note, voice);
   }
@@ -464,9 +556,9 @@ export class NativeWavetableSynth implements NoteSource {
   }
 
   /** 定长音符：整条 ADSR 一次性排到绝对时间上，无需任何 setTimeout / Transport 事件 */
-  triggerAttackRelease(note: string, duration: number, time?: number, velocity = 1): void {
+  triggerAttackRelease(note: string, duration: number, time?: number, velocity = 1, pan = 0): void {
     const at = this.safeTime(time ?? this.ctx.currentTime);
-    const voice = this.acquireVoice(note, at);
+    const voice = this.acquireVoice(note, at, pan);
     this.scheduleAttack(voice, at, velocity);
     const releaseAt = at + Math.max(0.01, duration);
     this.scheduleRelease(voice, releaseAt, envelopeValueAt(releaseAt - at, voice.peak, this.env));
@@ -497,6 +589,7 @@ export class NativeWavetableSynth implements NoteSource {
       }
     }
     this.held.clear();
+    this.scheduleIdleTrim();
   }
 
   /** 正弦软垫：只影响刚触发的那一颗 voice，不污染同一时刻的其它延音 */

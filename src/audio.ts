@@ -299,11 +299,10 @@ export class AudioEngine {
   private samplers: Array<VelocityLayeredSampler | null> = Array.from({ length: PAN_COUNT }, () => null);
   /** DX7 E.Piano 1 采样：单声道采样接七档 Panner，由琴键位置决定声像 */
   private dx7Samplers: Array<VelocityLayeredSampler | null> = Array.from({ length: PAN_COUNT }, () => null);
-  /** 减法铜管 / 正弦软垫：原生 Web Audio 合成器，空闲时零音频节点、零定时器 */
-  private brass: Array<NativeWavetableSynth | null> = Array.from({ length: PAN_COUNT }, () => null);
-  private sines: Array<NativeWavetableSynth | null> = Array.from({ length: PAN_COUNT }, () => null);
-  /** Moog 风格模拟电钢：原生 Web Audio 合成器，与 brass / sine 一样懒加载 */
-  private moogEps: Array<NativeWavetableSynth | null> = Array.from({ length: PAN_COUNT }, () => null);
+  /** 减法铜管 / 正弦软垫 / 模拟电钢：原生 Web Audio 合成器，空闲时零音频节点、零定时器 */
+  private brass: NativeWavetableSynth | null = null;
+  private sines: NativeWavetableSynth | null = null;
+  private moogEps: NativeWavetableSynth | null = null;
   /** 按住的音归属哪一档，松键时释放在同一实例上 */
   private noteBands = new Map<number, number>();
   private timbre: Timbre = 'rhodes';
@@ -324,6 +323,11 @@ export class AudioEngine {
   private statusCb: ((s: AudioStatus) => void) | null = null;
   /** 最近一次采样加载的明细：给红灯提示一句话说清「几个文件没解开、第一个报什么错」 */
   loadReport: { attempted: number; loaded: number; firstError: string } | null = null;
+  private chainBuilt = false;
+  private loadingSamples = false;
+  private loadPromise: Promise<void> | null = null;
+  private packFailed = { rhodes: false, dx7: false };
+  private lastSampleAttemptAt = 0;
   private unlockInFlight = false;
   /** 并发解锁的等待队列：点击节拍器时若全局 pointerdown 已在解锁，需等它真正完成再判定就绪 */
   private unlockWaiters: Array<() => void> = [];
@@ -373,6 +377,7 @@ export class AudioEngine {
     this.timbre = timbre;
     this.ensureInstrument();
     this.applyTimbreTone();
+    this.ensureSamplesForCurrent();
   }
 
   /** 兜底停止当前音色的所有延音（模式切换 / 页面失焦 / 设备热插拔时调用） */
@@ -383,16 +388,19 @@ export class AudioEngine {
 
   /** 遍历当前音色全部七档乐器 */
   private forEachActiveInstrument(fn: (inst: NoteSource) => void): void {
-    const arr =
-      this.timbre === 'brass'
-        ? this.brass
-        : this.timbre === 'sine'
-          ? this.sines
-          : this.timbre === 'moogep'
-            ? this.moogEps
-            : this.timbre === 'dx7ep'
-              ? this.dx7Samplers
-              : this.samplers;
+    if (this.timbre === 'brass') {
+      if (this.brass) fn(this.brass);
+      return;
+    }
+    if (this.timbre === 'sine') {
+      if (this.sines) fn(this.sines);
+      return;
+    }
+    if (this.timbre === 'moogep') {
+      if (this.moogEps) fn(this.moogEps);
+      return;
+    }
+    const arr = this.timbre === 'dx7ep' ? this.dx7Samplers : this.samplers;
     for (const inst of arr) if (inst) fn(inst as unknown as NoteSource);
   }
 
@@ -420,34 +428,33 @@ export class AudioEngine {
    * 滤波器是每声部自己的 AudioParam，因此快速和弦不会互相覆盖包络。
    */
   private createBrass(): void {
-    if (this.brass[PAN_CENTER_BAND]) return;
-    for (let i = 0; i < PAN_COUNT; i++) {
-      this.brass[i] = new NativeWavetableSynth({
-        ctx: this.ctx,
-        destination: this.panBands[i].input as unknown as AudioNode,
-        oscillatorType: 'sawtooth',
-        // Minimoog BRASS patch：三把锯齿，中间一把基准音，另两把 +5¢ / −6¢ 拍频
-        detunes: [0, 5, -6],
-        spread: 6, // 正弦软垫仍用两路 spread；brass 有 detunes 时此项被忽略
-        // 总尾长仍约 0.28s：前 100ms 缓冲保住亮度，余下 0.18s 快速收干净
-        envelope: { attack: 0.012, decay: 0.12, sustain: 0.78, release: 0.18, releaseTail: 0.1 },
-        volume: -12,
-        filter: {
-          // Q 随力度变化：轻弹 3.0 无共振峰 = 真正的「闷」，重击 4.5 只留一点鼻音
-          qMin: 3.0,
-          qMax: 4.5,
-          // 峰值截止：轻弹 260Hz 闷住、重击 4300Hz（原 5760 收约 25%，泛音不再顶到 4kHz）
-          peakMin: 260,
-          peakMax: 4300,
-          // 稳态始终低于峰值：轻弹 180Hz、重击 2900Hz（原 3840 收约 25%）
-          sustainMin: 180,
-          sustainMax: 2900,
-          attack: 0.03,
-          decay: 0.288,
-          releaseBase: 200,
-        },
-      });
-    }
+    if (this.brass || !this.panBands.length) return;
+    this.brass = new NativeWavetableSynth({
+      ctx: this.ctx,
+      // 声像已由每个声部的 StereoPanner 处理，合成器统一汇入中心声像档的输入节点
+      destination: this.panBands[PAN_CENTER_BAND].input as unknown as AudioNode,
+      oscillatorType: 'sawtooth',
+      // Minimoog BRASS patch：三把锯齿，中间一把基准音，另两把 +5¢ / −6¢ 拍频
+      detunes: [0, 5, -6],
+      spread: 6, // 正弦软垫仍用两路 spread；brass 有 detunes 时此项被忽略
+      // 总尾长仍约 0.28s：前 100ms 缓冲保住亮度，余下 0.18s 快速收干净
+      envelope: { attack: 0.012, decay: 0.12, sustain: 0.78, release: 0.18, releaseTail: 0.1 },
+      volume: -12,
+      filter: {
+        // Q 随力度变化：轻弹 3.0 无共振峰 = 真正的「闷」，重击 4.5 只留一点鼻音
+        qMin: 3.0,
+        qMax: 4.5,
+        // 峰值截止：轻弹 260Hz 闷住、重击 4300Hz（原 5760 收约 25%，泛音不再顶到 4kHz）
+        peakMin: 260,
+        peakMax: 4300,
+        // 稳态始终低于峰值：轻弹 180Hz、重击 2900Hz（原 3840 收约 25%）
+        sustainMin: 180,
+        sustainMax: 2900,
+        attack: 0.03,
+        decay: 0.288,
+        releaseBase: 200,
+      },
+    });
   }
 
   /**
@@ -456,23 +463,21 @@ export class AudioEngine {
    * 柔化起音与长衰减、释音让尾韵自然晕开，不再靠重击高次谐波撑亮度。
    */
   private createSine(): void {
-    if (this.sines[PAN_CENTER_BAND]) return;
-    for (let i = 0; i < PAN_COUNT; i++) {
-      this.sines[i] = new NativeWavetableSynth({
-        ctx: this.ctx,
-        destination: this.panBands[i].input as unknown as AudioNode,
-        // 偶次谐波为主：2 次添厚度，4/6 次带一点柔亮；奇次压低，避免管风琴味
-        partials: [1, 0.24, 0.1, 0.055, 0.03, 0.015],
-        // 重击专属层：只给一点丝滑的空气感，幅度收着，不做金属泛音
-        brightPartials: [0, 0.18, 0.12, 0.07, 0.045, 0.028, 0.018, 0.012, 0.008, 0.005, 0.003, 0.002],
-        brightMax: 0.24,
-        // 轻微失谐保持声场流动，不做明显拍频
-        spread: 7,
-        // 起音柔和、衰减更缓、保持更高：按住时音腹更满，松键后约 1s 余韵
-        envelope: { attack: 0.03, decay: 0.9, sustain: 0.46, release: 0.95, releaseTail: 0.12 },
-        volume: -13,
-      });
-    }
+    if (this.sines || !this.panBands.length) return;
+    this.sines = new NativeWavetableSynth({
+      ctx: this.ctx,
+      destination: this.panBands[PAN_CENTER_BAND].input as unknown as AudioNode,
+      // 偶次谐波为主：2 次添厚度，4/6 次带一点柔亮；奇次压低，避免管风琴味
+      partials: [1, 0.24, 0.1, 0.055, 0.03, 0.015],
+      // 重击专属层：只给一点丝滑的空气感，幅度收着，不做金属泛音
+      brightPartials: [0, 0.18, 0.12, 0.07, 0.045, 0.028, 0.018, 0.012, 0.008, 0.005, 0.003, 0.002],
+      brightMax: 0.24,
+      // 轻微失谐保持声场流动，不做明显拍频
+      spread: 7,
+      // 起音柔和、衰减更缓、保持更高：按住时音腹更满，松键后约 1s 余韵
+      envelope: { attack: 0.03, decay: 0.9, sustain: 0.46, release: 0.95, releaseTail: 0.12 },
+      volume: -13,
+    });
   }
 
   /**
@@ -487,35 +492,33 @@ export class AudioEngine {
    * - 总尾长仍约 1.25s：松键后 100ms 琴体余韵缓冲，再进入 1.15s 衰减。
    */
   private createMoogEP(): void {
-    if (this.moogEps[PAN_CENTER_BAND]) return;
-    for (let i = 0; i < PAN_COUNT; i++) {
-      this.moogEps[i] = new NativeWavetableSynth({
-        ctx: this.ctx,
-        destination: this.panBands[i].input as unknown as AudioNode,
-        partials: [1, 0.18, 0.1, 0.05, 0.028, 0.014, 0.007],
-        // 重击专属层：从三次谐波起的细碎高频，轻弹时混入量为 0
-        brightPartials: [0, 0, 0.34, 0.24, 0.18, 0.14, 0.1, 0.07, 0.05, 0.04, 0.03, 0.02],
-        brightMax: 0.45,
-        spread: 7,
-        envelope: { attack: 0.006, decay: 1.6, sustain: 0.28, release: 1.15, releaseTail: 0.1 },
-        volume: -11,
-        filter: {
-          qMin: 0.8,
-          qMax: 2.2,
-          // 峰值 900→7200（原 1200→9600 两端各收 25%，跨度仍 8 倍）
-          // 稳态 650→4500（原 900→6000 同比例收，动态不压缩）
-          peakMin: 900,
-          peakMax: 7200,
-          sustainMin: 650,
-          sustainMax: 4500,
-          attack: 0.008,
-          decay: 0.7,
-          releaseBase: 420,
-          // 1.2→1.6：同一力度下滤波开度更低，轻弹更闷、重击才推开亮度
-          mapExp: 1.6,
-        },
-      });
-    }
+    if (this.moogEps || !this.panBands.length) return;
+    this.moogEps = new NativeWavetableSynth({
+      ctx: this.ctx,
+      destination: this.panBands[PAN_CENTER_BAND].input as unknown as AudioNode,
+      partials: [1, 0.18, 0.1, 0.05, 0.028, 0.014, 0.007],
+      // 重击专属层：从三次谐波起的细碎高频，轻弹时混入量为 0
+      brightPartials: [0, 0, 0.34, 0.24, 0.18, 0.14, 0.1, 0.07, 0.05, 0.04, 0.03, 0.02],
+      brightMax: 0.45,
+      spread: 7,
+      envelope: { attack: 0.006, decay: 1.6, sustain: 0.28, release: 1.15, releaseTail: 0.1 },
+      volume: -11,
+      filter: {
+        qMin: 0.8,
+        qMax: 2.2,
+        // 峰值 900→7200（原 1200→9600 两端各收 25%，跨度仍 8 倍）
+        // 稳态 650→4500（原 900→6000 同比例收，动态不压缩）
+        peakMin: 900,
+        peakMax: 7200,
+        sustainMin: 650,
+        sustainMax: 4500,
+        attack: 0.008,
+        decay: 0.7,
+        releaseBase: 420,
+        // 1.2→1.6：同一力度下滤波开度更低，轻弹更闷、重击才推开亮度
+        mapExp: 1.6,
+      },
+    });
   }
 
   getTimbre(): Timbre {
@@ -582,17 +585,186 @@ export class AudioEngine {
 
   /** 默认取中心档，供预览 / 启动音乐等不跟随琴键位置的声音使用 */
   private activeInstrument(band = PAN_CENTER_BAND): NoteSource | null {
-    const arr =
-      this.timbre === 'brass'
-        ? this.brass
-        : this.timbre === 'sine'
-          ? this.sines
-          : this.timbre === 'moogep'
-            ? this.moogEps
-            : this.timbre === 'dx7ep'
-              ? this.dx7Samplers
-              : this.samplers;
+    if (this.timbre === 'brass') return this.brass;
+    if (this.timbre === 'sine') return this.sines;
+    if (this.timbre === 'moogep') return this.moogEps;
+    const arr = this.timbre === 'dx7ep' ? this.dx7Samplers : this.samplers;
     return (arr[band] as unknown as NoteSource) ?? null;
+  }
+
+  private isSampledTimbre(): boolean {
+    return this.timbre === 'rhodes' || this.timbre === 'dx7ep';
+  }
+
+  private hasSamplesFor(timbre: Timbre = this.timbre): boolean {
+    if (timbre === 'rhodes') return !!this.samplers[PAN_CENTER_BAND]?.loaded;
+    if (timbre === 'dx7ep') return !!this.dx7Samplers[PAN_CENTER_BAND]?.loaded;
+    return true; // 合成器音色不依赖采样
+  }
+
+  /** 根据当前音色与采样加载进度上报状态：合成器与已就绪采样绝不被另一组采样失败连累 */
+  private reportStatus(): void {
+    if (!this.isSampledTimbre() || this.hasSamplesFor()) {
+      this.statusCb?.('ready');
+      return;
+    }
+    if (this.loadingSamples) {
+      this.statusCb?.('loading');
+      return;
+    }
+    const failed = this.timbre === 'rhodes' ? this.packFailed.rhodes : this.packFailed.dx7;
+    this.statusCb?.(failed ? 'error' : 'loading');
+  }
+
+  /** 切换音色后按需补载采样；失败后带冷却重试，避免每次按键都打一批请求 */
+  private ensureSamplesForCurrent(): void {
+    if (!this.chainBuilt) return;
+    if (this.isSampledTimbre() && !this.hasSamplesFor()) {
+      if (this.loadingSamples) {
+        this.reportStatus();
+        return;
+      }
+      if (performance.now() - this.lastSampleAttemptAt >= 4000) {
+        void this.loadSamples();
+        return;
+      }
+    }
+    this.reportStatus();
+  }
+
+  /**
+   * 加载（或补载）两组电钢采样。可重复调用：
+   * - 已成功的一组不会再次请求，只补缺失的一组；
+   * - 索引 JSON 与 pack 字节都在同一重试循环内，各最多 3 次；
+   * - 一组失败不连坐另一组，也不影响合成器音色正常发声。
+   */
+  private loadSamples(): Promise<void> {
+    if (this.loadingSamples && this.loadPromise) return this.loadPromise;
+    if (!this.chainBuilt) return Promise.resolve();
+    const needRhodes = !this.hasSamplesFor('rhodes');
+    const needDx7 = !this.hasSamplesFor('dx7ep');
+    if (!needRhodes && !needDx7) {
+      this.reportStatus();
+      return Promise.resolve();
+    }
+    this.loadingSamples = true;
+    this.lastSampleAttemptAt = performance.now();
+    this.reportStatus();
+    const decodeCtx = Tone.getContext().rawContext as BaseAudioContext;
+    const loadReport = { attempted: 0, loaded: 0, firstError: '' };
+    this.loadReport = loadReport;
+    const describe = (err: unknown): string => {
+      if (err instanceof Error) return `${err.name}: ${err.message}`;
+      return String(err);
+    };
+    const loadPack = async (
+      name: string,
+      map: Record<string, string[]>
+    ): Promise<Record<string, AudioBuffer[]>> => {
+      let idx: { pack: string; files: Record<string, [number, number]> } | null = null;
+      let packBuf: ArrayBuffer | null = null;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3 && !packBuf; attempt++) {
+        try {
+          let idxRes = await fetch(`/samples/${name}.json`, { cache: attempt === 0 ? 'no-cache' : 'reload' });
+          if (!idxRes.ok) throw new Error(`HTTP ${idxRes.status} ${name}.json`);
+          idx = (await idxRes.json()) as { pack: string; files: Record<string, [number, number]> };
+          const res = await fetch(`/samples/${idx.pack}`, { cache: attempt === 0 ? 'default' : 'reload' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          packBuf = await res.arrayBuffer();
+        } catch (err) {
+          lastErr = err;
+          if (!loadReport.firstError) loadReport.firstError = `${name} ${describe(err)}`;
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 160 * (attempt + 1)));
+        }
+      }
+      if (!packBuf || !idx) {
+        console.warn(`采样包加载失败（已重试 3 次）：${name}`, lastErr);
+        throw lastErr ?? new Error(`${name} 采样包加载失败`);
+      }
+      const bytes = packBuf;
+      const files = idx.files;
+      const out: Record<string, AudioBuffer[]> = {};
+      for (const [note, noteFiles] of Object.entries(map)) {
+        try {
+          // 单个音按原顺序逐个解码（同音各力度层并行）：整层齐才收下，
+          // 缺一层就整音跳过 —— Sampler 会向邻近音插值，比整组失败好得多。
+          out[note] = await Promise.all(
+            noteFiles.map(async (f) => {
+              const seg = files[f];
+              if (!seg) throw new Error(`索引缺少 ${f}`);
+              loadReport.attempted++;
+              try {
+                const decoded = await decodeCtx.decodeAudioData(bytes.slice(seg[0], seg[0] + seg[1]));
+                loadReport.loaded++;
+                return decoded;
+              } catch (err) {
+                if (!loadReport.firstError) loadReport.firstError = `${f} ${describe(err)}`;
+                throw err;
+              }
+            })
+          );
+        } catch (err) {
+          console.warn(`采样音 ${note} 整层拼不齐，已跳过该音：`, err);
+        }
+      }
+      if (Object.keys(out).length === 0) throw new Error(`${name} 采样全部加载失败`);
+      return out;
+    };
+    const buildSamplers = (
+      buffers: Record<string, AudioBuffer[]>,
+      target: Array<VelocityLayeredSampler | null>,
+      release: number
+    ) => {
+      for (let i = 0; i < PAN_COUNT; i++) {
+        target[i] = new VelocityLayeredSampler(buffers, this.panBands[i], release, -14);
+      }
+    };
+    const rhodesTask: Promise<{ buffers: Record<string, AudioBuffer[]> } | null> = needRhodes
+      ? loadPack(RHODES_PACK, RHODES_SAMPLES).then((buffers) => ({ buffers }))
+      : Promise.resolve(null);
+    const dx7Task: Promise<{ buffers: Record<string, AudioBuffer[]> } | null> = needDx7
+      ? loadPack(DX7_PACK, DX7_SAMPLES).then((buffers) => ({ buffers }))
+      : Promise.resolve(null);
+    this.loadPromise = (async () => {
+      try {
+        const [rhodesRes, dx7Res] = await Promise.allSettled([rhodesTask, dx7Task]);
+        if (needRhodes) {
+          if (rhodesRes.status === 'fulfilled' && rhodesRes.value) {
+            buildSamplers(rhodesRes.value.buffers, this.samplers, 0.35);
+            this.packFailed.rhodes = false;
+            this.consumeJingle();
+          } else {
+            this.packFailed.rhodes = true;
+            console.warn(
+              'Rhodes 采样加载失败（合成器音色不受影响）：',
+              rhodesRes.status === 'rejected' ? rhodesRes.reason : '—'
+            );
+          }
+        }
+        if (needDx7) {
+          if (dx7Res.status === 'fulfilled' && dx7Res.value) {
+            buildSamplers(dx7Res.value.buffers, this.dx7Samplers, 0.4);
+            this.packFailed.dx7 = false;
+          } else {
+            this.packFailed.dx7 = true;
+            console.warn(
+              'DX7 采样加载失败（其他音色不受影响）：',
+              dx7Res.status === 'rejected' ? dx7Res.reason : '—'
+            );
+          }
+        }
+      } catch (err) {
+        console.warn('采样加载出现未预期错误：', err);
+        if (needRhodes) this.packFailed.rhodes = true;
+        if (needDx7) this.packFailed.dx7 = true;
+      } finally {
+        this.loadingSamples = false;
+        this.loadPromise = null;
+        this.reportStatus();
+      }
+    })();
+    return this.loadPromise;
   }
 
   /**
@@ -602,10 +774,11 @@ export class AudioEngine {
    */
   async unlock(playJingle = false, retried = false): Promise<void> {
     if (playJingle && !this.jinglePlayed && this.startupJingleEnabled) this.pendingJingle = true;
-    if (this.samplers[PAN_CENTER_BAND]?.loaded) {
+    if (this.chainBuilt) {
       await this.ensureRunning();
-      this.consumeJingle();
       this.ensureInstrument(); // 解锁前就切过音色的场景在此补建
+      if (this.hasSamplesFor('rhodes')) this.consumeJingle();
+      this.ensureSamplesForCurrent(); // 采样缺失时按冷却时间补载；合成器音色直接上报就绪
       return;
     }
     if (this.unlockInFlight) {
@@ -625,7 +798,7 @@ export class AudioEngine {
       if (!started) {
         throw new Error(`音频上下文未能进入 running（state=${Tone.getContext().state}）`);
       }
-      if (!this.samplers[PAN_CENTER_BAND]) {
+      if (!this.chainBuilt) {
         this.statusCb?.('loading');
         // 防爆音 + 暗转亮谐波链路：
         // Sampler / Synth(-12dB 动态余量) → 前置轻度失真（补充中高频泛音）
@@ -684,128 +857,11 @@ export class AudioEngine {
         this.drumMachine.setLevelDb(this.drumLevelDb);
         // 其余音色按需懒加载：默认 Rhodes 用户不承担风琴的常驻振荡器开销
         this.ensureInstrument();
-        // Fender Rhodes Mark I Stage 73 实录采样（jRhodes3d，1977 年制琴，CC BY-NC 4.0）。
-        // 五力度层全量接入：_5=pp 温润 → _3=mf 钟鸣 → _1=ff 金属咬合（bark），
-        // 真实层切换承担主要力度动态，共用滤波链只做轻量修色。
-        // 采样只解码一次，七档 Sampler 共享同一批 AudioBuffer：不增加解码内存，插值行为也与单采样器一致。
-        try {
-          // 两组采样并行加载：Rhodes 15MB + DX7 3MB，首次解锁一次性付清，
-          // 避免切换到 dx7ep 时缺音或需要二次等待。
-          // 容错三件套：① 单文件重试（网络抖动、dev server 重启会截断在途请求）；
-          // ② 限制并发（170+ 个请求一次性打出去，浏览器连接池排队，任一失败就整批 reject）；
-          // ③ 两组各自结算，一组失败不再连坐另一组，也不把「一次抖动」渲染成红灯「音色异常」。
-          // 采样自己取字节自己解码，不再走 ToneAudioBuffer.load：
-          // 一是重试要能绕开 HTTP 缓存（dev server 重启会留下半截缓存条目，
-          // 服务器文件没变时 ETag 命中 304，坏字节被原样还回来，重试多少次都解不出），
-          // 二是解码失败的原因要能落到 loadReport 上，红灯才有话可说。
-          const loadReport = { attempted: 0, loaded: 0, firstError: '' };
-          this.loadReport = loadReport;
-          const decodeCtx = Tone.getContext().rawContext as BaseAudioContext;
-          const describe = (err: unknown): string => {
-            if (err instanceof Error) return `${err.name}: ${err.message}`;
-            return String(err);
-          };
-          /**
-           * 取一个采样 pack：先读索引（哪个 pack 文件、每个采样在里面的 [偏移, 长度]），
-           * 再整包取一次字节，按偏移切出单个采样交给 decodeAudioData。
-           * 一个库一次请求、一次重试（重试带 cache:'reload' 绕开缓存）；
-           * 包名带内容哈希，静态服务按 immutable 缓存，不会再出现半截缓存条目。
-           */
-          const loadPack = async (
-            name: string,
-            map: Record<string, string[]>
-          ): Promise<Record<string, AudioBuffer[]>> => {
-            const idxRes = await fetch(`/samples/${name}.json`, { cache: 'no-cache' });
-            if (!idxRes.ok) throw new Error(`HTTP ${idxRes.status} ${name}.json`);
-            const idx = (await idxRes.json()) as { pack: string; files: Record<string, [number, number]> };
-            let packBuf: ArrayBuffer | null = null;
-            let lastErr: unknown;
-            for (let attempt = 0; attempt < 3 && !packBuf; attempt++) {
-              try {
-                const res = await fetch(`/samples/${idx.pack}`, { cache: attempt === 0 ? 'default' : 'reload' });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                packBuf = await res.arrayBuffer();
-              } catch (err) {
-                lastErr = err;
-                if (!loadReport.firstError) loadReport.firstError = `${idx.pack} ${describe(err)}`;
-                if (attempt < 2) await new Promise((r) => setTimeout(r, 160 * (attempt + 1)));
-              }
-            }
-            if (!packBuf) {
-              console.warn(`采样包加载失败（已重试 3 次）：${name}`, lastErr);
-              throw lastErr;
-            }
-            const bytes = packBuf;
-            const out: Record<string, AudioBuffer[]> = {};
-            for (const [note, files] of Object.entries(map)) {
-              try {
-                // 单个音按原顺序逐个解码（同音各力度层并行）：整层齐才收下，
-                // 缺一层就整音跳过 —— Sampler 会向邻近音插值，比整组失败好得多。
-                out[note] = await Promise.all(
-                  files.map(async (f) => {
-                    const seg = idx.files[f];
-                    if (!seg) throw new Error(`索引缺少 ${f}`);
-                    loadReport.attempted++;
-                    try {
-                      const decoded = await decodeCtx.decodeAudioData(bytes.slice(seg[0], seg[0] + seg[1]));
-                      loadReport.loaded++;
-                      return decoded;
-                    } catch (err) {
-                      if (!loadReport.firstError) loadReport.firstError = `${f} ${describe(err)}`;
-                      throw err;
-                    }
-                  })
-                );
-              } catch (err) {
-                console.warn(`采样音 ${note} 整层拼不齐，已跳过该音：`, err);
-              }
-            }
-            if (Object.keys(out).length === 0) throw new Error(`${name} 采样全部加载失败`);
-            return out;
-          };
-          const buildSamplers = (
-            buffers: Record<string, AudioBuffer[]>,
-            target: Array<VelocityLayeredSampler | null>,
-            release: number
-          ) => {
-            for (let i = 0; i < PAN_COUNT; i++) {
-              // ff 层电平高于旧 pp 层，volume 下调避免 5~7 音和弦叠加溢出
-              target[i] = new VelocityLayeredSampler(buffers, this.panBands[i], release, -14);
-            }
-          };
-          const [rhodesRes, dx7Res] = await Promise.allSettled([
-            loadPack(RHODES_PACK, RHODES_SAMPLES),
-            loadPack(DX7_PACK, DX7_SAMPLES),
-          ]);
-          const rhodesOk = rhodesRes.status === 'fulfilled';
-          const dx7Ok = dx7Res.status === 'fulfilled';
-          if (rhodesRes.status === 'fulfilled') buildSamplers(rhodesRes.value, this.samplers, 0.35);
-          // DX7 单声道采样走同一套七档 panning：按琴键位置分配声像
-          if (dx7Res.status === 'fulfilled') buildSamplers(dx7Res.value, this.dx7Samplers, 0.4);
-          // 只有「当前要用的音色确实没采到」才算失败；合成器音色 / 另一组成功时照常可用
-          const currentOk =
-            this.timbre === 'rhodes' ? rhodesOk
-              : this.timbre === 'dx7ep' ? dx7Ok
-                : rhodesOk || dx7Ok;
-          if (currentOk) {
-            this.statusCb?.('ready');
-            if (rhodesOk) this.consumeJingle();
-          } else {
-            this.statusCb?.('error');
-            console.warn(
-              '电钢采样加载失败：',
-              rhodesRes.status === 'rejected' ? rhodesRes.reason : '—',
-              dx7Res.status === 'rejected' ? dx7Res.reason : '—'
-            );
-          }
-        } catch (err) {
-          this.statusCb?.(this.timbre === 'rhodes' || this.timbre === 'dx7ep' ? 'error' : 'ready');
-          console.warn('电钢采样加载失败：', err);
-        }
-        // 主链已建立即可发声：采样加载不耽误节拍器起拍
+        this.chainBuilt = true;
+        // 主链已建立即可发声：采样后台加载，不耽误合成器与节拍器
+        this.reportStatus();
+        void this.loadSamples();
         this.startMetronomeIfEnabled();
-      } else {
-        this.statusCb?.('loading');
       }
     } catch (err) {
       // 解锁失败（如无用户手势）：保留 sampler 为空，下次交互重试
@@ -1091,9 +1147,9 @@ export class AudioEngine {
   }
 
   isReady(): boolean {
-    if (this.timbre === 'brass') return !!this.brass[PAN_CENTER_BAND];
-    if (this.timbre === 'sine') return !!this.sines[PAN_CENTER_BAND];
-    if (this.timbre === 'moogep') return !!this.moogEps[PAN_CENTER_BAND];
+    if (this.timbre === 'brass') return !!this.brass;
+    if (this.timbre === 'sine') return !!this.sines;
+    if (this.timbre === 'moogep') return !!this.moogEps;
     if (this.timbre === 'dx7ep') return !!this.dx7Samplers[PAN_CENTER_BAND]?.loaded;
     return !!this.samplers[PAN_CENTER_BAND]?.loaded;
   }
@@ -1131,14 +1187,19 @@ export class AudioEngine {
     const now = this.ctx.currentTime + 0.004;
     this.applyVelocityEnvelope(v, now, true, true);
     const note = midiToName(midi);
-    inst.triggerAttack(note, now, this.gainCurve(v));
+    const pan = PAN_VALUES[band] ?? 0;
+    const slideDown = !!opts.slideDown;
+    inst.triggerAttack(note, now, this.gainCurve(v), pan);
     this.noteBands.set(midi, band);
-    if (opts.slideDown) {
-      // 变态判定：只把刚触发的这一颗音整体向下滑音，随后仍经原链路输出到总音轨
-      inst.bendDown?.(note, now + WRONG_SLIDE_DELAY, WRONG_SLIDE_SEMITONES, WRONG_SLIDE_RAMP);
-    } else if (this.timbre === 'sine') {
+    if (!slideDown && this.timbre === 'sine') {
       // 正弦软垫的 VCO 呼吸感：只扫刚触发的那一颗 voice，不碰同刻其它延音
       inst.applyDetuneTransient?.(note, now, 9, 0.06);
+    }
+    if (slideDown) {
+      // 变态判定：只把刚触发的这一颗音的整体音高向下滑，随后仍经原链路输出到总音轨。
+      // 必须等其他触键自动化全部排完之后才改 tone，才能把刚触发的这一颗也带走。
+      const slideAt = now + WRONG_SLIDE_DELAY;
+      inst.bendDown?.(note, slideAt, WRONG_SLIDE_SEMITONES, WRONG_SLIDE_RAMP);
     }
   }
 
