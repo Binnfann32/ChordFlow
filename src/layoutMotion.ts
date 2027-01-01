@@ -1,8 +1,8 @@
 /**
- * 顶栏布局位移动画（FLIP）：模式切换或曲库重建会改变选项行的可用宽度，
- * 持续存在的控件需要从旧位置滑到新位置，而不是瞬间跳变。
+ * 顶栏布局位移动画（FLIP）：模式切换、窗口缩放或曲库重建会改变控制舱子项的位置/尺寸，
+ * 持续存在的控件从旧位置滑到新位置，底板高度与行内控件用同一时长与缓动一起过渡。
  *
- * 触发：调用方在 DOM 变更前 capture，变更后 play。
+ * 触发：调用方在 DOM 变更前 capture，变更后 play（或传入缓存的稳定期快照处理 resize）。
  * 时长 / 缓动：读取 --layout-move-dur（默认 320ms）与 --layout-move-ease
  * （默认 cubic-bezier(0.22, 1, 0.36, 1)）。
  * 尊重系统「减少动态效果」设置，此时不做动画。
@@ -12,13 +12,21 @@ export interface LayoutFrame {
   el: HTMLElement;
   left: number;
   top: number;
+  w?: number;
+  h?: number;
 }
 
-const MOTION_TARGETS =
-  '#control-pod .options-row > .mode-options:not(.hidden)';
+/** 顶层分组：不抓 inner 按钮，避免父子同时 translate 造成位移翻倍 */
+const MOTION_TARGETS = [
+  '#control-pod .primary-row > *',
+  '#control-pod .options-row > :not(.hidden)',
+].join(', ');
 
-const FALLBACK_DURATION = 320;
-const FALLBACK_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+/** 选项行内部按钮（摘要文案变长/变短时，相邻按钮平滑让位） */
+const INNER_OPTION_TARGETS = '.options-row .mode-options > .btn:not(.hidden)';
+
+export const LAYOUT_MOVE_MS = 320;
+export const LAYOUT_MOVE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const ANIMATION_ID = 'layout-move';
 
 function motionEnabled(): boolean {
@@ -33,19 +41,29 @@ function motionConfig(): { duration: number; easing: string } {
     ? rawDuration.endsWith('ms')
       ? parsed
       : parsed * 1000
-    : FALLBACK_DURATION;
-  const easing = cs.getPropertyValue('--layout-move-ease').trim() || FALLBACK_EASING;
+    : LAYOUT_MOVE_MS;
+  const easing = cs.getPropertyValue('--layout-move-ease').trim() || LAYOUT_MOVE_EASE;
   return { duration, easing };
 }
 
-export function captureLayoutFrames(): LayoutFrame[] {
+function grab(selector: string): LayoutFrame[] {
   if (!motionEnabled()) return [];
-  return Array.from(document.querySelectorAll<HTMLElement>(MOTION_TARGETS))
+  return Array.from(document.querySelectorAll<HTMLElement>(selector))
     .filter((el) => el.getClientRects().length > 0)
     .map((el) => {
-      const rect = el.getBoundingClientRect();
-      return { el, left: rect.left, top: rect.top };
-    });
+      const r = el.getBoundingClientRect();
+      return { el, left: r.left, top: r.top, w: r.width, h: r.height };
+    })
+    .filter((f) => (f.w ?? 0) > 0 || (f.h ?? 0) > 0);
+}
+
+export function captureLayoutFrames(): LayoutFrame[] {
+  return grab(MOTION_TARGETS);
+}
+
+/** 选项行内部按钮位置快照：供摘要文案变长/变短前后的平移补间 */
+export function captureInnerOptionFrames(): LayoutFrame[] {
+  return grab(INNER_OPTION_TARGETS);
 }
 
 export function playLayoutFrames(frames: LayoutFrame[]): void {
@@ -55,6 +73,7 @@ export function playLayoutFrames(frames: LayoutFrame[]): void {
     const { el, left, top } = frame;
     if (!el.isConnected || el.classList.contains('hidden') || el.getClientRects().length === 0) continue;
     const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
     const dx = left - rect.left;
     const dy = top - rect.top;
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
@@ -69,4 +88,39 @@ export function playLayoutFrames(frames: LayoutFrame[]): void {
       { duration, easing, id: ANIMATION_ID }
     );
   }
+}
+
+let podHeightAnim: Animation | null = null;
+
+/** 高度补间进行中：期间外壳高度已由 animatePodHeight 写好目标并交给 CSS 过渡，禁止 RO/计时器写入中间帧 */
+export function isPodHeightAnimating(): boolean {
+  return podHeightAnim !== null && podHeightAnim.playState === 'running';
+}
+
+/** 控制舱玻璃底板高度补间：与行级 FLIP 同时长同曲线，未开 overflow 裁剪以免切掉下拉浮层 */
+export function animatePodHeight(oldHeight: number, newHeight: number): void {
+  const pod = document.getElementById('control-pod');
+  const shell = document.getElementById('pod-shell');
+  if (!pod) return;
+  if (!(oldHeight > 0 && newHeight > 0) || Math.abs(newHeight - oldHeight) < 1) return;
+  podHeightAnim?.cancel();
+  podHeightAnim = null;
+  // 外壳先落最终目标，CSS height 过渡（0.32s 同曲线）与下方 WAAPI 同步推进，不裁切下拉浮层
+  if (shell && document.getElementById('pod-shell')?.classList.contains('pinned')) {
+    shell.style.height = `${Math.round(newHeight + 12)}px`;
+  }
+  if (!motionEnabled()) return;
+  const { duration, easing } = motionConfig();
+  const anim = pod.animate(
+    [{ height: `${oldHeight}px` }, { height: `${newHeight}px` }],
+    { duration, easing, id: ANIMATION_ID }
+  );
+  podHeightAnim = anim;
+  void anim.finished
+    .then(() => {
+      if (podHeightAnim === anim) podHeightAnim = null;
+    })
+    .catch(() => {
+      if (podHeightAnim === anim) podHeightAnim = null;
+    });
 }

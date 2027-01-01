@@ -13,7 +13,7 @@
  * 运行：node server/serve.mjs [--port 5191] [--root dist]
  */
 import { createServer } from 'node:http';
-import { createReadStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -172,6 +172,17 @@ function earlyHints(res) {
   }
 }
 
+/** 文件流错误（构建替换瞬间 / 磁盘错误）不能让进程崩：头已发就断开连接，未发就回 500 */
+function pipeFile(stream, res) {
+  stream.on('error', (err) => {
+    errCount += 1;
+    logEvent('STREAM_ERROR', `${res.req?.url ?? ''} ${err && err.code ? err.code : err}`);
+    if (!res.headersSent) send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'read error');
+    else res.destroy();
+  });
+  stream.pipe(res);
+}
+
 function serveFile(req, res, file, ext, size, stamp, extraHeaders = {}) {
   const isText = compressible(ext, size);
   const enc = isText ? pickEncoding(req.headers['accept-encoding']) : 'identity';
@@ -221,7 +232,7 @@ function serveFile(req, res, file, ext, size, stamp, extraHeaders = {}) {
     res.end();
     return;
   }
-  createReadStream(file).pipe(res);
+  pipeFile(createReadStream(file), res);
 }
 
 /** 带内容哈希的产物文件可以永久缓存；入口页与数据文件每次回源校验。 */
@@ -304,6 +315,40 @@ function handleApi(req, res, pathname) {
   return false;
 }
 
+/* ------------------------------ 生命周期日志 ------------------------------ */
+/**
+ * 以前这个服务只有一行启动日志：进程什么时候没的、被谁带走的、退出的原因，
+ * 事后全都查不到（桌面端报「连接被拒」时只能靠猜）。这里把启动参数、退出码、
+ * 收到的信号、未捕获异常和心跳都记进同一份日志（由 launchd / launch.sh 重定向到
+ * ~/Library/Logs/ChordFlow-server.log）。日志只写 stdout，交给外部重定向即可。
+ */
+const BOOT_AT = Date.now();
+const HEARTBEAT_MS = 20 * 1000;
+
+function logEvent(tag, msg = '') {
+  const ts = new Date().toISOString();
+  const line = `[lifecycle ${ts}] ${tag}${msg ? ` ${msg}` : ''}\n`;
+  // 用同步写：exit 钩子里 console.log 的重定向缓冲可能还没刷出就退出了，最后一笔日志会丢
+  try {
+    writeSync(1, line);
+  } catch {
+    try {
+      console.log(line.trimEnd());
+    } catch {
+      /* 日志通道已关闭：不影响服务本身 */
+    }
+  }
+}
+
+function fmtUptime() {
+  const s = Math.round((Date.now() - BOOT_AT) / 1000);
+  return s >= 3600 ? `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m` : `${s}s`;
+}
+
+let shuttingDown = false;
+let reqCount = 0;
+let errCount = 0;
+
 /* --------------------------------- 服务 -------------------------------- */
 
 function statOf(path) {
@@ -317,6 +362,30 @@ function statOf(path) {
 const INDEX_HTML = join(ROOT, 'index.html');
 
 const server = createServer((req, res) => {
+  reqCount += 1;
+  // 客户端中途断开（刷新 / 关标签页）会让 res 触发 error（EPIPE / ECONNRESET），
+  // 不接住就是 uncaught 'error' 直接把整个服务带走
+  res.on('error', (err) => {
+    const code = err && err.code;
+    if (code !== 'ECONNRESET' && code !== 'EPIPE' && code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      errCount += 1;
+      logEvent('RES_ERROR', `${req.method} ${req.url} ${code ?? err?.message ?? err}`);
+    }
+  });
+  try {
+    handleRequest(req, res);
+  } catch (err) {
+    errCount += 1;
+    logEvent('REQ_ERROR', `${req.method} ${req.url} ${err && err.stack ? err.stack : err}`);
+    if (!res.headersSent) {
+      send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, 'internal error');
+    } else {
+      res.destroy();
+    }
+  }
+});
+
+function handleRequest(req, res) {
   let pathname = '/';
   try {
     pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
@@ -325,6 +394,10 @@ const server = createServer((req, res) => {
     return;
   }
   if (pathname.startsWith('/api/') && handleApi(req, res, pathname)) return;
+  if (pathname.startsWith('/api/')) {
+    send(res, 404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, '{"ok":false,"error":"not found"}');
+    return;
+  }
 
   let target = safeResolve(ROOT, pathname);
   if (!target) {
@@ -344,10 +417,12 @@ const server = createServer((req, res) => {
     return;
   }
   if (!st || !st.isFile()) {
-    // 构建产物缺失就是 404，不能拿入口页兜底：旧入口引用的失效 JS 会被当成 HTML 返回，
-    // 浏览器按模块脚本解析失败，App 整个不启动，主界面只剩静态骨架。
-    if (pathname.startsWith('/assets/')) {
-      send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, 'asset not found');
+    // 构建产物 / 采样文件缺失就是 404，不能拿入口页兜底：
+    // - 旧入口引用的失效 JS 会被当成 HTML 返回，浏览器按模块脚本解析失败，App 整个不启动；
+    // - 缺失的 /samples/*.json 返回入口页 HTML（200）会被客户端当成「音色索引」去解析，
+    //   报出来的是 JSON 解析错误，把真正原因（文件不存在）盖掉了。
+    if (pathname.startsWith('/assets/') || pathname.startsWith('/samples/')) {
+      send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, 'file not found');
       return;
     }
     const fallbackSt = statOf(INDEX_HTML);
@@ -390,7 +465,7 @@ const server = createServer((req, res) => {
         'Accept-Ranges': 'bytes',
         'Cache-Control': cacheControlFor(pathname, ext),
       });
-      createReadStream(filePath, { start, end }).pipe(res);
+      pipeFile(createReadStream(filePath, { start, end }), res);
       return;
     }
   }
@@ -398,10 +473,107 @@ const server = createServer((req, res) => {
   serveFile(req, res, filePath, ext, size, stamp, {
     'Cache-Control': isHtmlFallback && pathname !== '/' ? 'no-cache' : cacheControlFor(pathname, ext),
   });
-});
+}
 
 server.requestTimeout = 0;
+
+/* --------------------------- socket / 进程级兜底 --------------------------- */
+
+// 空闲 keep-alive 连接不必长留（浏览器会自行重连），也让退出更快
+server.keepAliveTimeout = 30_000;
+
+server.on('connection', (socket) => {
+  // 没有 error 监听的 socket 一旦 ECONNRESET 就是未捕获异常 → 进程退出
+  socket.on('error', (err) => {
+    const code = err && err.code;
+    if (code && code !== 'ECONNRESET' && code !== 'EPIPE') logEvent('SOCKET_ERROR', String(code));
+  });
+});
+
+server.on('clientError', (err, socket) => {
+  // 浏览器提前断开 / 发了畸形请求：只记一笔并丢弃，不影响其他连接
+  if (socket.writable && !socket.destroyed) {
+    try {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    } catch {
+      /* 已断开 */
+    }
+  } else {
+    socket.destroy();
+  }
+});
+
+server.on('error', (err) => {
+  const code = err && err.code;
+  if (code === 'EADDRINUSE') {
+    // 端口已有实例：这是「重复启动」而不是故障。退出码 0，配合 launchd 的
+    // SuccessfulExit=false 语义不会触发反复重启（否则会在日志里刷屏）
+    logEvent('PORT_IN_USE', `port=${PORT} 已被占用（可能已有实例在运行），本次启动退出`);
+    process.exit(0);
+  }
+  logEvent('SERVER_ERROR', `${code ?? ''} ${err && err.message ? err.message : err}`);
+  process.exit(1);
+});
+
+/* ------------------------------- 生命周期事件 ------------------------------ */
+
+logEvent(
+  'BOOT',
+  `pid=${process.pid} ppid=${process.ppid} node=${process.version} port=${PORT} root=${ROOT} argv=${process.argv.slice(1).join(' ')}`
+);
+
+const heartbeat = setInterval(() => {
+  const mem = process.memoryUsage();
+  logEvent(
+    'ALIVE',
+    `pid=${process.pid} uptime=${fmtUptime()} rss=${Math.round(mem.rss / 1048576)}MB heap=${Math.round(mem.heapUsed / 1048576)}MB req=${reqCount} err=${errCount}`
+  );
+}, HEARTBEAT_MS);
+heartbeat.unref?.();
+
+process.on('exit', (code) => {
+  logEvent(
+    'EXIT',
+    `code=${code} pid=${process.pid} uptime=${fmtUptime()} req=${reqCount} err=${errCount} rss=${Math.round(process.memoryUsage().rss / 1048576)}MB`
+  );
+});
+
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent('SHUTDOWN', `signal=${signal} pid=${process.pid} uptime=${fmtUptime()}`);
+  clearInterval(heartbeat);
+  const code = signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 129;
+  // 浏览器可能留着 keep-alive 连接，server.close 不会自行结束它们；直接断开并限时兜底退出
+  try {
+    server.close(() => process.exit(code));
+    server.closeAllConnections?.();
+  } catch {
+    /* ignore */
+  }
+  setTimeout(() => process.exit(code), 1000).unref();
+}
+
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT']) {
+  process.on(sig, () => shutdown(sig));
+}
+
+process.on('uncaughtException', (err) => {
+  logEvent('UNCAUGHT', err && err.stack ? err.stack.replace(/\n/g, ' | ') : String(err));
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  logEvent('UNHANDLED_REJECTION', reason && reason.stack ? reason.stack.replace(/\n/g, ' | ') : String(reason));
+  process.exit(1);
+});
+
+process.on('warning', (w) => {
+  logEvent('WARNING', `${w && w.name} ${w && w.message}`);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`ChordFlow static server → http://${HOST}:${PORT}  (root: ${ROOT})`);
   if (ASSET_HINTS.length) console.log(`early hints: ${ASSET_HINTS.join('  ')}`);
+  logEvent('LISTEN', `http://${HOST}:${PORT} pid=${process.pid}`);
 });

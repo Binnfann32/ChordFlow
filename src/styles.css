@@ -478,8 +478,8 @@ html.desktop-shell #window-titlebar {
   position: relative;
   z-index: 20; /* 高于主卡片，确保设置弹层不被中部浮岛遮挡 */
   flex: 0 0 auto;
-  /* 固定显示时由 JS 写入控制舱实测高度；主卡随此高度平滑下移 / 上移 */
-  transition: height 0.52s var(--ease-spring);
+  /* 固定显示时由 JS 写入控制舱实测高度；主卡与底板高度同步 0.32s 同曲线过渡 */
+  transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* 固定态：提示条退场，控制舱常驻展开 */
@@ -556,6 +556,7 @@ html.desktop-shell #window-titlebar {
   /* 第一列固定留给计时控件占位槽，第二列放操作行；计时器 DOM 在 shell 内独立渲染 */
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: auto auto;
+  align-content: start;
   gap: 8px 18px;
   align-items: center;
   /* 小幅上移 + 淡入：不做纵向压缩，避免内容变形；
@@ -624,6 +625,8 @@ html.desktop-shell #window-titlebar {
   grid-row: 1 / 3;
   width: 88px;
   min-height: 64px;
+  overflow: hidden;
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1), min-width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* 计时器被拖到右侧/下方后不再占用左列，避免控制舱永远空着 88px */
@@ -1243,7 +1246,7 @@ html[lang='en'] #mode-group .capsule {
   border-radius: 999px;
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.25s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease;
 }
 
 .capsule.active {
@@ -6675,6 +6678,16 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
 }
 
 /* 错误警示（柔和红色叠加，无弹窗无音效） */
+.key.passing::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border: 1px dashed color-mix(in srgb, var(--accent-primary) 32%, transparent);
+  border-radius: 5px;
+  background: transparent;
+  pointer-events: none;
+}
+
 .key.error::after {
   content: '';
   position: absolute;
@@ -7726,10 +7739,9 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
     pointer-events: none;
   }
 
-  /* 模式选项：进入从左侧滑入，退出向右滑出；与共享控件 FLIP 同步 */
+  /* 模式选项：纯纵向淡入，与底板高度补间同方向；旧组立即退出布局，
+     共享控件位移交给 FLIP（不再写永远走不到的横向退场 transform）。 */
   .mode-options {
-    /* 不做 display 离散过渡：旧组立即退出布局，新组以 @starting-style 滑入，
-       共享控件的真实位移交给 FLIP 处理，避免两组短暂同时占位。 */
     transition:
       opacity var(--layout-move-dur) var(--layout-move-ease),
       transform var(--layout-move-dur) var(--layout-move-ease);
@@ -7738,12 +7750,9 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
 
   @starting-style {
     .mode-options {
-      transform: translateX(-14px) translateY(6px);
+      transform: translateY(6px);
+      opacity: 0;
     }
-  }
-
-  .mode-options.hidden {
-    transform: translateX(14px) translateY(6px);
   }
 
   .iso-console-pop.hidden {
@@ -7836,5 +7845,145 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
 @media (min-width: 2048px) {
   #chord-island {
     width: 80vw;
+  }
+}
+
+
+/* ==========================================================================
+   控制舱主行单调折行规范 v2（2027-01-02）：改用 #pod-shell 容器查询（不受 html zoom 影响）
+   - shellW < 1060：纵向 3 行（恒 3 行）
+   - 1060 <= shellW < 1390：运输栏+模式组一行、右侧组固定第二行（恒 2 行）
+   - shellW >= 1390：单行不换行（恒 1 行）
+   行数随宽度严格单调不增；胶囊 padding 只在档位边界一次性切换，不在窄带内反复横跳。
+   ========================================================================== */
+#pod-shell {
+  container-type: inline-size;
+}
+
+#control-pod .primary-row {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  row-gap: 8px;
+  column-gap: 8px;
+}
+
+#control-pod .primary-row > * {
+  flex: 0 0 auto;
+  margin-left: 0;
+  max-width: 100%;
+}
+
+#midi-status .pill-text {
+  display: none;
+}
+
+#midi-status.compact-status,
+#midi-status.pill.status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  width: 24px;
+  padding: 0;
+  height: 24px;
+}
+
+#audio-status:not(.compact-status) {
+  min-width: 92px;
+  justify-content: center;
+}
+
+html[lang='en'] #audio-status:not(.compact-status) {
+  min-width: 124px;
+}
+
+#control-pod #mode-group .capsule {
+  padding: 6px 10px;
+  font-size: 12px;
+  min-width: 0;
+}
+html[lang='en'] #control-pod #mode-group .capsule {
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+@container (min-width: 1060px) {
+  #control-pod .primary-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  #control-pod .primary-row > .transport-rail {
+    flex: 0 0 auto;
+  }
+  #control-pod .primary-row > #mode-group {
+    flex: 0 1 auto;
+  }
+  #control-pod .primary-row > .right-group {
+    flex: 0 0 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  #control-pod .transport-rail .metro-style {
+    width: 132px;
+    flex: 0 0 132px;
+  }
+  #control-pod #bpm-slider {
+    display: block;
+    width: 64px;
+  }
+  #control-pod #kb-settings-btn {
+    display: inline-flex;
+  }
+}
+
+@container (min-width: 1390px) {
+  #control-pod .primary-row {
+    flex-direction: row;
+    flex-wrap: nowrap;
+  }
+  #control-pod .primary-row > .right-group {
+    flex: 0 0 auto;
+    margin-left: auto;
+    justify-content: flex-end;
+  }
+  #control-pod #mode-group .capsule {
+    padding: 6px 10px;
+    min-width: 0;
+  }
+  html[lang='en'] #control-pod #mode-group .capsule {
+    padding: 6px 8px;
+    min-width: 0;
+  }
+}
+
+/* 系统「减少动态效果」下覆盖控制舱全部浮层 / 胶囊 / 入口起始帧 */
+@media (prefers-reduced-motion: reduce) {
+  #pod-shell,
+  #control-pod,
+  .timer-slot,
+  .mode-options,
+  .iso-console-pop,
+  .kb-popover,
+  .midi-menu,
+  .more-menu,
+  .modal-panel,
+  .modal,
+  .seg-group,
+  .capsule {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @starting-style {
+    .mode-options {
+      transform: none;
+      opacity: 1;
+    }
   }
 }

@@ -465,6 +465,15 @@ export class Keyboard {
     this.key(midi)?.classList.toggle('error', on);
   }
 
+  /** 加花/经过音观察态：浅色虚线外框，不显示错音红 */
+  passing(midi: number, on: boolean): void {
+    this.key(midi)?.classList.toggle('passing', on);
+  }
+
+  clearPassing(): void {
+    this.container.querySelectorAll('.key.passing').forEach((el) => el.classList.remove('passing'));
+  }
+
   /** 清除所有错音红罩（切模式、停止播放时调用） */
   clearErrors(): void {
     this.container.querySelectorAll('.key.error').forEach((el) => el.classList.remove('error'));
@@ -549,6 +558,7 @@ export class Keyboard {
         'release-cue',
         'pressed',
         'error',
+        'passing',
         'success',
         'arp-done'
       );

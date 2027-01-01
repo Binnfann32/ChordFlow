@@ -48,6 +48,20 @@ const LOOKAHEAD = 0.12; // 前瞻调度窗口（秒）
 const POLL_INTERVAL = 25; // 轮询间隔（ms），仅用于检查调度窗口
 /** 解锁时等 AudioContext 进入 running 的上限：macOS 换输出设备 / 唤醒后 resume 可能一直不返回 */
 const RESUME_TIMEOUT_MS = 2500;
+/** 采样索引 / pack 请求超时：本机静态服务正常几十毫秒返回，8 秒还没回来按网络失败处理，不能让加载闩锁永远挂着 */
+const SAMPLE_FETCH_TIMEOUT_MS = 8000;
+/** 单层解码超时：decodeAudioData 卡住时按该层失败处理，整包还能走重试 */
+const SAMPLE_DECODE_TIMEOUT_MS = 15000;
+/** 健康探测（GET /api/practice）超时：服务不在时连接被拒是毫秒级，2 秒足够区分「慢」与「不在」 */
+const HEALTH_TIMEOUT_MS = 2000;
+/** 判定本地服务不可达后，自动探测重连的间隔 */
+const OFFLINE_PROBE_MS = 5000;
+/** 采样包重试退避：每次重试前等待，共 4 次尝试（300ms / 1s / 3s） */
+const SAMPLE_RETRY_DELAYS_MS = [300, 1000, 3000];
+/** 整包解码并发上限：避免一次性上百个 decodeAudioData 抢占主线程 */
+const SAMPLE_DECODE_CONCURRENCY = 8;
+/** 单次加载整体看门狗：超时必须复位单飞闩锁，允许下一次交互重试，绝不永久卡在「加载中」 */
+const SAMPLE_LOAD_WATCHDOG_MS = 45_000;
 /** 演示中起拍的最小提前量：向前对齐到至少 40ms 之后的预览拍点，保证首拍能被精确排程 */
 const ALIGN_LEAD = 0.04;
 /** 变态判定错键滑音：先让错音以原音高响 50ms 被听见，再整体下滑一个八度（0.34s）后照常汇入总音轨 */
@@ -137,7 +151,32 @@ const DX7_SAMPLES: Record<string, string[]> = Object.fromEntries(
 );
 const DX7_PACK = 'dx7';
 
-export type AudioStatus = 'idle' | 'loading' | 'ready' | 'error';
+export type AudioStatus = 'idle' | 'loading' | 'ready' | 'error' | 'offline';
+
+/** 采样失败分类：network = 连不上本地服务；http = 服务在线但返回非 2xx；decode = 字节拿到但解不开 */
+export type SampleFailureKind = 'network' | 'http' | 'decode';
+
+export interface SampleLoadReport {
+  /** 已开始解码的采样层数 / 成功的层数（两包合计） */
+  attempted: number;
+  loaded: number;
+  firstError: string;
+  /** 每个失败采样包各自的分类与报错：区分「服务不在」与「音色本身坏」 */
+  packs: Record<string, { kind: SampleFailureKind; error: string }>;
+  /** 失败后对本地服务的连通性探测：null 表示未探测，false 表示服务不可达（offline） */
+  serviceReachable: boolean | null;
+}
+
+/** 样本接口返回非 2xx：与网络不可达区分开 */
+class HttpStatusError extends Error {
+  constructor(
+    public status: number,
+    public file: string
+  ) {
+    super(`HTTP ${status} ${file}`);
+    this.name = 'HttpStatusError';
+  }
+}
 
 export type VelocityCurve = 'soft' | 'linear' | 'hard';
 
@@ -322,12 +361,23 @@ export class AudioEngine {
   private metroStyle: MetronomeStyle = 'off';
   private statusCb: ((s: AudioStatus) => void) | null = null;
   /** 最近一次采样加载的明细：给红灯提示一句话说清「几个文件没解开、第一个报什么错」 */
-  loadReport: { attempted: number; loaded: number; firstError: string } | null = null;
+  loadReport: SampleLoadReport | null = null;
   private chainBuilt = false;
   private loadingSamples = false;
+  /** 在途加载期间用户又切到另一采样音色：记录待补载意图，当前任务收尾后立即接力加载 */
+  private pendingSampleEnsure = false;
   private loadPromise: Promise<void> | null = null;
   private packFailed = { rhodes: false, dx7: false };
   private lastSampleAttemptAt = 0;
+  /** 本地服务不可达（/samples 与 /api/practice 都连不上）：与音色解码失败分开上报，并自动探测恢复 */
+  private offline = false;
+  private probePromise: Promise<boolean> | null = null;
+  private lastProbeAt = 0;
+  private probeTimer = 0;
+  private offlineListenersBound = false;
+  /** 后台 standby（多标签单音频实例）：非主标签不发声、不解码采样 */
+  private standby = false;
+  private currentLoadCancel: { cancelled: boolean } | null = null;
   private unlockInFlight = false;
   /** 并发解锁的等待队列：点击节拍器时若全局 pointerdown 已在解锁，需等它真正完成再判定就绪 */
   private unlockWaiters: Array<() => void> = [];
@@ -612,22 +662,148 @@ export class AudioEngine {
       this.statusCb?.('loading');
       return;
     }
+    if (this.offline) {
+      this.statusCb?.('offline');
+      return;
+    }
     const failed = this.timbre === 'rhodes' ? this.packFailed.rhodes : this.packFailed.dx7;
     this.statusCb?.(failed ? 'error' : 'loading');
   }
 
-  /** 切换音色后按需补载采样；失败后带冷却重试，避免每次按键都打一批请求 */
-  private ensureSamplesForCurrent(): void {
-    if (!this.chainBuilt) return;
+  /**
+   * 探一次本地服务是否可达：只要请求拿到响应（哪怕 4xx/5xx）就算在线；
+   * 连接被拒 / 超时 / 网络错误才算不可达。用来把「服务没在跑」从「音色加载失败」里拆出来。
+   */
+  private probeService(): Promise<boolean> {
+    if (this.probePromise) return this.probePromise;
+    this.lastProbeAt = performance.now();
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS);
+    this.probePromise = fetch('/api/practice', { cache: 'no-store', signal: ctrl.signal })
+      .then((res) => {
+        void res.arrayBuffer().catch(() => {});
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        window.clearTimeout(timer);
+        this.probePromise = null;
+      });
+    return this.probePromise;
+  }
+
+  /** 离线期间定时探测；顺带在窗口回到前台 / 重新获得焦点 / 网络恢复时立刻探一次 */
+  private scheduleOfflineProbe(): void {
+    if (!this.offlineListenersBound) {
+      this.offlineListenersBound = true;
+      const kick = (): void => {
+        if (!this.offline) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (this.loadingSamples) return;
+        void this.checkServiceAndRecover();
+      };
+      window.addEventListener('focus', kick);
+      document.addEventListener('visibilitychange', kick);
+      window.addEventListener('online', kick);
+    }
+    if (this.probeTimer) return;
+    this.probeTimer = window.setTimeout(() => {
+      this.probeTimer = 0;
+      if (this.offline && !this.loadingSamples) void this.checkServiceAndRecover();
+    }, OFFLINE_PROBE_MS);
+  }
+
+  private clearOfflineProbe(): void {
+    if (this.probeTimer) {
+      window.clearTimeout(this.probeTimer);
+      this.probeTimer = 0;
+    }
+  }
+
+  /** 服务恢复后立刻补载缺失的采样；仍在离线则继续按间隔探测 */
+  private async checkServiceAndRecover(): Promise<void> {
+    const ok = await this.probeService();
+    if (!ok) {
+      this.offline = true;
+      this.scheduleOfflineProbe();
+      this.reportStatus();
+      return;
+    }
+    this.offline = false;
+    this.clearOfflineProbe();
+    this.lastSampleAttemptAt = 0;
+    if (this.chainBuilt && this.isSampledTimbre() && !this.hasSamplesFor() && !this.loadingSamples) {
+      void this.loadSamples();
+    } else {
+      this.reportStatus();
+    }
+  }
+
+  /** 多标签单实例：本页让出音频主控权时暂停上下文并取消正在进行的采样加载 */
+  enterStandby(): void {
+    if (this.standby) return;
+    this.standby = true;
+    this.releaseAll();
+    // 不取消正在下载/解码的采样：它不发声，完成后可复用，避免切标签导致半包重来
+    try {
+      const raw = Tone.getContext().rawContext as AudioContext;
+      if (raw.state === 'running') void raw.suspend().catch(() => {});
+    } catch {
+      /* 尚未建链 */
+    }
+  }
+
+  /** 多标签单实例：本页重新成为用户正在使用的标签 */
+  exitStandby(): void {
+    if (!this.standby) return;
+    this.standby = false;
+    // 拿回音频主控后立即补齐当前音色仍缺的采样（若已在加载则自动排队）
+    this.ensureSamplesForCurrent();
+  }
+
+  isStandby(): boolean {
+    return this.standby;
+  }
+
+  /** 手动重试（点状态胶囊 / 引导按钮）：不等冷却，立刻探测并补载 */
+  retrySamples(): void {
+    if (!this.chainBuilt) {
+      void this.unlock(true);
+      return;
+    }
     if (this.isSampledTimbre() && !this.hasSamplesFor()) {
       if (this.loadingSamples) {
+        this.pendingSampleEnsure = true;
         this.reportStatus();
         return;
       }
-      if (performance.now() - this.lastSampleAttemptAt >= 4000) {
-        void this.loadSamples();
+      this.offline = false;
+      this.clearOfflineProbe();
+      this.lastSampleAttemptAt = 0;
+      void this.loadSamples();
+      return;
+    }
+    this.reportStatus();
+  }
+
+  /** 切换音色后按需补载采样；失败后带冷却重试，避免每次按键都打一批请求 */
+  private ensureSamplesForCurrent(): void {
+    if (!this.chainBuilt || this.standby) return;
+    if (this.isSampledTimbre() && !this.hasSamplesFor()) {
+      if (this.loadingSamples) {
+        this.pendingSampleEnsure = true;
+        this.reportStatus();
         return;
       }
+      if (this.offline) {
+        // 离线时不再反复重跑整包加载：交给健康探测，探通立刻补载（交互触发的探测节流到 1.5 秒一次）
+        if (performance.now() - this.lastProbeAt >= 1500) void this.checkServiceAndRecover();
+        else this.reportStatus();
+        return;
+      }
+      // 用户显式切换音色或交互解锁触发的补载不走 4s 节流（节流只适用于自动重试路径），避免切过去无声
+      void this.loadSamples();
+      return;
     }
     this.reportStatus();
   }
@@ -635,81 +811,187 @@ export class AudioEngine {
   /**
    * 加载（或补载）两组电钢采样。可重复调用：
    * - 已成功的一组不会再次请求，只补缺失的一组；
-   * - 索引 JSON 与 pack 字节都在同一重试循环内，各最多 3 次；
+   * - 索引 JSON、pack 字节、逐层解码都在同一重试循环内，最多尝试 4 次（退避 300ms / 1s / 3s），
+   *   重试改用 cache:'reload' 以绕过缓存里的坏条目；
+   * - 网络类失败会立刻探测本地服务：服务不可达 → offline（自动探测恢复后补载），
+   *   服务在线 → error（音色/解码问题，提示里有具体报错）；
    * - 一组失败不连坐另一组，也不影响合成器音色正常发声。
    */
   private loadSamples(): Promise<void> {
-    if (this.loadingSamples && this.loadPromise) return this.loadPromise;
-    if (!this.chainBuilt) return Promise.resolve();
-    const needRhodes = !this.hasSamplesFor('rhodes');
-    const needDx7 = !this.hasSamplesFor('dx7ep');
+    if (this.standby || !this.chainBuilt) return Promise.resolve();
+    // 懒加载：只拉当前选中的采样音色，另一组等用户切过去再加载；
+    // 用合成器音色时完全不下载、不解码采样（省约 384MB PCM/标签页）。
+    const needRhodes = this.timbre === 'rhodes' && !this.hasSamplesFor('rhodes');
+    const needDx7 = this.timbre === 'dx7ep' && !this.hasSamplesFor('dx7ep');
     if (!needRhodes && !needDx7) {
       this.reportStatus();
       return Promise.resolve();
     }
+    if (this.loadingSamples && this.loadPromise) return this.loadPromise;
+
     this.loadingSamples = true;
     this.lastSampleAttemptAt = performance.now();
     this.reportStatus();
     const decodeCtx = Tone.getContext().rawContext as BaseAudioContext;
-    const loadReport = { attempted: 0, loaded: 0, firstError: '' };
+    const cancelBox = { cancelled: false };
+    this.currentLoadCancel = cancelBox;
+    const loadReport: SampleLoadReport = {
+      attempted: 0,
+      loaded: 0,
+      firstError: '',
+      packs: {},
+      serviceReachable: null,
+    };
     this.loadReport = loadReport;
     const describe = (err: unknown): string => {
       if (err instanceof Error) return `${err.name}: ${err.message}`;
       return String(err);
     };
+    const classifyFailure = (err: unknown): SampleFailureKind => {
+      if (err instanceof HttpStatusError) return 'http';
+      if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) return 'network';
+      if (typeof TypeError !== 'undefined' && err instanceof TypeError) return 'network';
+      return 'decode';
+    };
+    const checkCancelled = () => {
+      if (cancelBox.cancelled) throw new Error('采样加载已取消或超时');
+    };
+    const fetchWithTimeout = async (url: string, cache: RequestCache, timeoutMs: number): Promise<Response> => {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        return await fetch(url, { cache, signal: ctrl.signal });
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+    const decodeWithTimeout = (bytes: ArrayBuffer): Promise<AudioBuffer> =>
+      new Promise<AudioBuffer>((resolve, reject) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error(`decode timeout ${Math.round(SAMPLE_DECODE_TIMEOUT_MS / 1000)}s`));
+        }, SAMPLE_DECODE_TIMEOUT_MS);
+        decodeCtx.decodeAudioData(
+          bytes,
+          (buf) => {
+            window.clearTimeout(timer);
+            if (settled) return;
+            settled = true;
+            resolve(buf);
+          },
+          (err) => {
+            window.clearTimeout(timer);
+            if (settled) return;
+            settled = true;
+            reject(err);
+          }
+        );
+      });
+    const maxAttempts = SAMPLE_RETRY_DELAYS_MS.length + 1;
     const loadPack = async (
       name: string,
       map: Record<string, string[]>
     ): Promise<Record<string, AudioBuffer[]>> => {
-      let idx: { pack: string; files: Record<string, [number, number]> } | null = null;
-      let packBuf: ArrayBuffer | null = null;
-      let lastErr: unknown;
-      for (let attempt = 0; attempt < 3 && !packBuf; attempt++) {
+      let lastErr: unknown = null;
+      let lastKind: SampleFailureKind = 'network';
+      let tries = 0;
+      const totalNotes = Object.keys(map).length;
+      const minAcceptableNotes = Math.ceil(totalNotes * 0.8);
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        checkCancelled();
+        tries += 1;
+        // 统计只记本轮尝试，避免重试几轮后 attempted 累加成几百
+        let attAttempted = 0;
+        let attLoaded = 0;
         try {
-          let idxRes = await fetch(`/samples/${name}.json`, { cache: attempt === 0 ? 'no-cache' : 'reload' });
-          if (!idxRes.ok) throw new Error(`HTTP ${idxRes.status} ${name}.json`);
-          idx = (await idxRes.json()) as { pack: string; files: Record<string, [number, number]> };
-          const res = await fetch(`/samples/${idx.pack}`, { cache: attempt === 0 ? 'default' : 'reload' });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          packBuf = await res.arrayBuffer();
+          const idxRes = await fetchWithTimeout(
+            `/samples/${name}.json`,
+            attempt === 0 ? 'no-cache' : 'reload',
+            SAMPLE_FETCH_TIMEOUT_MS
+          );
+          if (!idxRes.ok) throw new HttpStatusError(idxRes.status, `${name}.json`);
+          const idx = (await idxRes.json()) as { pack: string; files: Record<string, [number, number]> };
+          const res = await fetchWithTimeout(
+            `/samples/${idx.pack}`,
+            attempt === 0 ? 'default' : 'reload',
+            SAMPLE_FETCH_TIMEOUT_MS
+          );
+          if (!res.ok) throw new HttpStatusError(res.status, idx.pack);
+          const bytes = await res.arrayBuffer();
+          checkCancelled();
+          // 包完整性校验：首字节必须是 OggS（防止 HTML/半截缓存被当成 pack 去解码，误报成解码失败）
+          const head = new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength));
+          const isOgg = head.length === 4 && head[0] === 0x4f && head[1] === 0x67 && head[2] === 0x67 && head[3] === 0x53;
+          if (!isOgg) throw new Error(`${idx.pack} 内容不是 Ogg 音频包（可能缓存污染，正绕过缓存重试）`);
+
+          const files = idx.files;
+          const noteEntries = Object.entries(map);
+          const decodedByNote = new Map<string, AudioBuffer[]>();
+          let cursor = 0;
+          // 并发池解码（上限 8 个同时 decode），比逐音串行快得多，也不会瞬间塞爆解码线程
+          const worker = async (): Promise<void> => {
+            while (cursor < noteEntries.length) {
+              checkCancelled();
+              const [note, noteFiles] = noteEntries[cursor++];
+              try {
+                const layers = await Promise.all(
+                  noteFiles.map(async (f) => {
+                    const seg = files[f];
+                    if (!seg || seg[0] < 0 || seg[1] <= 0 || seg[0] + seg[1] > bytes.byteLength) {
+                      throw new Error(`索引偏移越界：${f}`);
+                    }
+                    attAttempted++;
+                    const decoded = await decodeWithTimeout(bytes.slice(seg[0], seg[0] + seg[1]));
+                    attLoaded++;
+                    return decoded;
+                  })
+                );
+                decodedByNote.set(note, layers);
+              } catch (err) {
+                if (cancelBox.cancelled) throw err;
+                if (!loadReport.firstError) loadReport.firstError = `${noteFiles[0]} ${describe(err)}`;
+                console.warn(`采样音 ${note} 整层拼不齐，已跳过该音：`, describe(err));
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(SAMPLE_DECODE_CONCURRENCY, noteEntries.length) }, () => worker()));
+          checkCancelled();
+          loadReport.attempted = attAttempted;
+          loadReport.loaded = attLoaded;
+          const out: Record<string, AudioBuffer[]> = Object.fromEntries(decodedByNote);
+          if (decodedByNote.size < minAcceptableNotes) {
+            throw new Error(`${name} 完整采样音不足（${decodedByNote.size}/${totalNotes}，要求至少 ${minAcceptableNotes}）`);
+          }
+          if (decodedByNote.size < totalNotes) {
+            console.warn(`${name} 有 ${totalNotes - decodedByNote.size} 个音层不完整，已用邻近音覆盖，其余 ${decodedByNote.size} 音正常`);
+          }
+          return out;
         } catch (err) {
           lastErr = err;
+          lastKind = classifyFailure(err);
+          if (cancelBox.cancelled) {
+            loadReport.packs[name] = { kind: 'decode', error: describe(err) };
+            throw err;
+          }
           if (!loadReport.firstError) loadReport.firstError = `${name} ${describe(err)}`;
-          if (attempt < 2) await new Promise((r) => setTimeout(r, 160 * (attempt + 1)));
+          if (lastKind === 'network') {
+            const reachable = await this.probeService();
+            loadReport.serviceReachable = reachable;
+            if (!reachable) break;
+          }
+          if (err instanceof HttpStatusError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
+            break;
+          }
+          if (attempt < SAMPLE_RETRY_DELAYS_MS.length) {
+            await new Promise((r) => setTimeout(r, SAMPLE_RETRY_DELAYS_MS[attempt]));
+          }
         }
       }
-      if (!packBuf || !idx) {
-        console.warn(`采样包加载失败（已重试 3 次）：${name}`, lastErr);
-        throw lastErr ?? new Error(`${name} 采样包加载失败`);
-      }
-      const bytes = packBuf;
-      const files = idx.files;
-      const out: Record<string, AudioBuffer[]> = {};
-      for (const [note, noteFiles] of Object.entries(map)) {
-        try {
-          // 单个音按原顺序逐个解码（同音各力度层并行）：整层齐才收下，
-          // 缺一层就整音跳过 —— Sampler 会向邻近音插值，比整组失败好得多。
-          out[note] = await Promise.all(
-            noteFiles.map(async (f) => {
-              const seg = files[f];
-              if (!seg) throw new Error(`索引缺少 ${f}`);
-              loadReport.attempted++;
-              try {
-                const decoded = await decodeCtx.decodeAudioData(bytes.slice(seg[0], seg[0] + seg[1]));
-                loadReport.loaded++;
-                return decoded;
-              } catch (err) {
-                if (!loadReport.firstError) loadReport.firstError = `${f} ${describe(err)}`;
-                throw err;
-              }
-            })
-          );
-        } catch (err) {
-          console.warn(`采样音 ${note} 整层拼不齐，已跳过该音：`, err);
-        }
-      }
-      if (Object.keys(out).length === 0) throw new Error(`${name} 采样全部加载失败`);
-      return out;
+      console.warn(`采样包加载失败（已尝试 ${tries} 次）：${name}`, lastErr);
+      loadReport.packs[name] = { kind: lastKind, error: describe(lastErr) };
+      throw lastErr instanceof Error ? lastErr : new Error(`${name} 采样包加载失败`);
     };
     const buildSamplers = (
       buffers: Record<string, AudioBuffer[]>,
@@ -720,15 +1002,21 @@ export class AudioEngine {
         target[i] = new VelocityLayeredSampler(buffers, this.panBands[i], release, -14);
       }
     };
+
     const rhodesTask: Promise<{ buffers: Record<string, AudioBuffer[]> } | null> = needRhodes
       ? loadPack(RHODES_PACK, RHODES_SAMPLES).then((buffers) => ({ buffers }))
       : Promise.resolve(null);
     const dx7Task: Promise<{ buffers: Record<string, AudioBuffer[]> } | null> = needDx7
       ? loadPack(DX7_PACK, DX7_SAMPLES).then((buffers) => ({ buffers }))
       : Promise.resolve(null);
-    this.loadPromise = (async () => {
+
+    let watchdog: number | undefined;
+    let task: Promise<void> | null = null;
+    task = (async () => {
       try {
         const [rhodesRes, dx7Res] = await Promise.allSettled([rhodesTask, dx7Task]);
+        // 若已被看门狗或 standby 取消，不覆盖新状态
+        if (cancelBox.cancelled || this.currentLoadCancel !== cancelBox) return;
         if (needRhodes) {
           if (rhodesRes.status === 'fulfilled' && rhodesRes.value) {
             buildSamplers(rhodesRes.value.buffers, this.samplers, 0.35);
@@ -754,17 +1042,63 @@ export class AudioEngine {
             );
           }
         }
+        const failedNeeded = (needRhodes && this.packFailed.rhodes) || (needDx7 && this.packFailed.dx7);
+        if (failedNeeded) {
+          if (loadReport.serviceReachable === null) loadReport.serviceReachable = await this.probeService();
+          if (this.currentLoadCancel !== cancelBox) return;
+          this.offline = !loadReport.serviceReachable;
+          if (this.offline) {
+            console.warn('本地服务不可达（/api/practice 无响应）：音色将在服务恢复后自动补载');
+            this.scheduleOfflineProbe();
+          }
+        } else {
+          this.offline = false;
+          this.clearOfflineProbe();
+          loadReport.serviceReachable = true;
+        }
       } catch (err) {
         console.warn('采样加载出现未预期错误：', err);
-        if (needRhodes) this.packFailed.rhodes = true;
-        if (needDx7) this.packFailed.dx7 = true;
+        if (this.currentLoadCancel === cancelBox) {
+          if (needRhodes) this.packFailed.rhodes = true;
+          if (needDx7) this.packFailed.dx7 = true;
+        }
       } finally {
-        this.loadingSamples = false;
-        this.loadPromise = null;
-        this.reportStatus();
+        if (watchdog !== undefined) window.clearTimeout(watchdog);
+        // 只清理属于自己的闩锁：超时/切后台后新起的加载不能被旧任务清掉
+        if (this.loadPromise === task) {
+          const pendingEnsure = this.pendingSampleEnsure;
+          this.pendingSampleEnsure = false;
+          this.loadingSamples = false;
+          this.loadPromise = null;
+          if (this.currentLoadCancel === cancelBox) this.currentLoadCancel = null;
+          this.reportStatus();
+          if (pendingEnsure) window.setTimeout(() => this.ensureSamplesForCurrent(), 0);
+        }
       }
     })();
-    return this.loadPromise;
+
+    watchdog = window.setTimeout(() => {
+      if (this.loadPromise !== task) return;
+      cancelBox.cancelled = true;
+      console.warn(`采样加载超过 ${SAMPLE_LOAD_WATCHDOG_MS / 1000}s 未完成，已复位加载状态，下次交互可重试`);
+      this.loadingSamples = false;
+      this.loadPromise = null;
+      if (this.currentLoadCancel === cancelBox) this.currentLoadCancel = null;
+      if (needRhodes) this.packFailed.rhodes = true;
+      if (needDx7) this.packFailed.dx7 = true;
+      void this.probeService().then((ok) => {
+        const pendingEnsure = this.pendingSampleEnsure;
+        this.pendingSampleEnsure = false;
+        if (pendingEnsure) window.setTimeout(() => this.ensureSamplesForCurrent(), 0);
+        if (this.loadingSamples) return; // 已有新任务在跑，交给它报状态
+        this.offline = !ok;
+        if (this.offline) this.scheduleOfflineProbe();
+        this.reportStatus();
+      });
+    }, SAMPLE_LOAD_WATCHDOG_MS);
+
+    this.loadPromise = task;
+    return task;
   }
 
   /**
@@ -773,12 +1107,14 @@ export class AudioEngine {
    * - playJingle 为 true 时，在音色首次加载完成后播放启动音乐（Fmaj9 扫弦 → Dbmaj9 柱式 → Cmaj7 分解，仅一次）。
    */
   async unlock(playJingle = false, retried = false): Promise<void> {
+    if (this.standby) return; // 非音频主控标签：不抢声音
     if (playJingle && !this.jinglePlayed && this.startupJingleEnabled) this.pendingJingle = true;
     if (this.chainBuilt) {
+      // 先发起采样补载，再等 resume：resume 慢（最多 2.5s）时不会把补载入口也堵住
+      this.ensureSamplesForCurrent();
       await this.ensureRunning();
       this.ensureInstrument(); // 解锁前就切过音色的场景在此补建
       if (this.hasSamplesFor('rhodes')) this.consumeJingle();
-      this.ensureSamplesForCurrent(); // 采样缺失时按冷却时间补载；合成器音色直接上报就绪
       return;
     }
     if (this.unlockInFlight) {
@@ -879,7 +1215,14 @@ export class AudioEngine {
   private async ensureRunning(): Promise<void> {
     if (Tone.getContext().rawContext.state !== 'running') {
       try {
-        await Tone.getContext().resume();
+        // 与 startContext 同样的超时兜底：macOS 换输出设备 / 唤醒后 resume() 可能一直不 resolve，
+        // 这里不设上限会把后续的「补载采样」永远堵住
+        await Promise.race([
+          Tone.getContext().resume().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, RESUME_TIMEOUT_MS);
+          }),
+        ]);
       } catch {
         /* 无用户手势时忽略，下次交互重试 */
       }

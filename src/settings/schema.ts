@@ -104,6 +104,8 @@ export interface SettingDef {
   actionText?: string;
   /** 控件当前是否应禁用 */
   disabled?: (host: SettingsHost) => boolean;
+  /** seg 禁用时的专属气泡（默认沿用强制宽松提示） */
+  disabledTip?: string;
   /** seg / select 的选项 */
   options?: SettingOption[];
   /** 数值控件范围 */
@@ -259,6 +261,24 @@ export const SETTINGS: SettingDef[] = [
   },
 
   // ---------- 判定与辅助 ----------
+  {
+    id: 'ornament-tolerance',
+    group: 'practice',
+    kind: 'seg',
+    label: 'settings.ornament-tolerance',
+    tip: 'settings.ornament-tolerance-tip',
+    wide: true,
+    options: [
+      { value: 'off', label: 'settings.ornament-off' },
+      { value: 'passing', label: 'settings.ornament-passing' },
+    ],
+    disabled: (h) => h.state.difficultyTier === 'beginner',
+    disabledTip: 'settings.ornament-beginner-disabled',
+    read: (h) => h.state.ornamentTolerance,
+    write: (h, v) => {
+      h.state.ornamentTolerance = v === 'passing' ? 'passing' : 'off';
+    },
+  },
   {
     id: 'judge-mode',
     group: 'practice',

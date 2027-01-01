@@ -2,7 +2,8 @@
  * 主应用：模式编排、和弦判定状态机（50ms 防抖 + 100ms 保持）、
  * 30 分钟非强制计时器、盲听模式、渐进加速、全局移调、定制和弦进行编辑器。
  */
-import { AudioEngine, applyVelocityCurve, configureAudioBuffer, panBandForMidi } from './audio';
+import { AudioEngine, applyVelocityCurve, configureAudioBuffer, panBandForMidi, type AudioStatus } from './audio';
+import { flushDiskSyncNow } from './diskSync';
 import { MidiManager, MidiPortInfo, type MidiSelectionMode } from './midi';
 import { diag, setDiagSink } from './diagLog';
 import { CHORD_HINT_CONFIDENCE, type Detection } from './chordDetect';
@@ -23,7 +24,7 @@ import { BPM_LIMIT, clampBpm, DETECTION_WINDOW } from './constants';
 import { Keyboard, KEYBOARD_RANGES } from './keyboard';
 import { applyRangeFallback, type FallbackResult, type KeyboardSize } from './rangeFallback';
 import { METRONOME_STYLE_HINTS, type MetronomeStyle } from './metronome';
-import { captureLayoutFrames, playLayoutFrames, type LayoutFrame } from './layoutMotion';
+import { animatePodHeight, captureInnerOptionFrames, captureLayoutFrames, isPodHeightAnimating, playLayoutFrames, type LayoutFrame } from './layoutMotion';
 import {
   AppState,
   legacyStateFound,
@@ -154,6 +155,11 @@ interface Target {
   roman: string;
 }
 
+/** 经过音最长按住时长：超过它就不算「过渡音」，在 120ms 定时器到时确认成普通错音 */
+const PASSING_TONE_MAX_HOLD_MS = 120;
+/** 同一目标和弦最多豁免的经过音次数：防止把「一路乱按」洗成白 */
+const PASSING_TONE_BUDGET_PER_CHORD = 4;
+
 class Trainer implements SettingsHost {
   /** 全局配置：配置面板通过 SettingsHost 接口读写 */
   state: AppState = loadState();
@@ -163,6 +169,11 @@ class Trainer implements SettingsHost {
   private scoreSettings: SettingsPanel | null = null;
   /** 小窗口提醒：本次会话内用户主动关闭后不再重复打扰 */
   private sizeAlertDismissed = false;
+  private podResizeObserver: ResizeObserver | null = null;
+  private podResizeFlipTimer = 0;
+  private podStableSnapshot: LayoutFrame[] = [];
+  private podStableHeight = 0;
+  private podShellSyncTimers: number[] = [];
   private engine = new AudioEngine();
   private keyboard = new Keyboard($('piano'));
   private midi = new MidiManager({
@@ -317,6 +328,10 @@ class Trainer implements SettingsHost {
   private wrongRun = 0; // 连续弹错计数（弹对即清零）
   /** 已计入 wrongRun 的错音：同一物理键按住不放只计一次，松开后可再次计入（连续弹错 3 次才能触发惩罚） */
   private wrongNotesCounted = new Set<number>();
+  /** 正在观察 120ms 是否松开的经过音候选（不立即记错、不闪红、不参与 evaluate 判错） */
+  private passingCandidates = new Map<number, { at: number; velocity: number; timer: number }>();
+  private passingBudget = PASSING_TONE_BUDGET_PER_CHORD;
+  private recentTargetVelocity = 88;
   private penaltyNotes: number[] = []; // 展示用：分解 MIDI 序列（按音高升序去重）
   private penaltySeq: number[] = []; // 判定用：音级序列（任意八度均可，按序比对）
   private arpSeq = 0; // 当前遍已按对音数
@@ -367,7 +382,7 @@ class Trainer implements SettingsHost {
   private toast = new ToastController(document.getElementById('toast'));
 
   // i18n 动态文案重绘缓存
-  private lastAudioStatus: 'idle' | 'loading' | 'ready' | 'error' = 'idle';
+  private lastAudioStatus: AudioStatus = 'idle';
   /** 节拍器正在等待音频解锁：期间按钮固定显示"启动中…"，不被状态刷新覆盖 */
   private metroStarting = false;
   private lastToast: { key: I18nKey; args: Array<string | number> } | null = null;
@@ -469,6 +484,8 @@ class Trainer implements SettingsHost {
     });
     this.initControls();
     this.initWindowSizeAlert();
+    this.initAudioLeadership();
+    this.initDiskSyncRecovery();
     this.initDocsLink();
     this.initMidiAndQwerty();
     this.editorView.buildLibrarySelect();
@@ -714,6 +731,7 @@ class Trainer implements SettingsHost {
     document.documentElement.style.setProperty('--ui-scale', String(this.state.uiScale));
     this.settingsPanel?.syncItem('ui-scale-group');
     this.updateWindowSizeAlert();
+    this.schedulePodShellHeightSync();
   }
 
   /** 控制舱固定开关：状态与外壳高度 */
@@ -732,8 +750,31 @@ class Trainer implements SettingsHost {
       return;
     }
     const pod = $('control-pod');
-    // 控制舱为 absolute，用 offsetHeight 读取实际内容高度（含换行后的高度）
-    shell.style.height = `${pod.offsetHeight + 12}px`;
+    // 高度补间期间外壳高度已由补间写入最终目标，禁止计时器/RO 用中间帧覆盖
+    if (isPodHeightAnimating()) return;
+    this.podStableHeight = pod.offsetHeight;
+    // 控制舱为 absolute，用 offsetHeight 读取实际内容高度（含换行后的高度）；同值不重写，避免多余重算
+    const next = `${pod.offsetHeight + 12}px`;
+    if (shell.style.height !== next) shell.style.height = next;
+  }
+
+  /** 延迟二次同步：等文案/字体/换行过渡稳定后再量一次，并记录稳定期位置供 resize FLIP 使用 */
+  private schedulePodShellHeightSync(): void {
+    this.updatePodShellHeight();
+    for (const id of this.podShellSyncTimers) window.clearTimeout(id);
+    this.podShellSyncTimers = [];
+    for (const delay of [120, 360]) {
+      const id = window.setTimeout(() => {
+        this.updatePodShellHeight();
+        this.captureStablePodSnapshot();
+      }, delay);
+      this.podShellSyncTimers.push(id);
+    }
+  }
+
+  private captureStablePodSnapshot(): void {
+    this.podStableSnapshot = captureLayoutFrames();
+    this.podStableHeight = $('control-pod').offsetHeight;
   }
 
   /**
@@ -882,6 +923,70 @@ class Trainer implements SettingsHost {
   }
 
   /** 视窗小于 1200×680（按缩放折算）时显示非阻塞提醒；尺寸恢复后自动消失 */
+  /** 多标签单音频主控：同一浏览器多个 ChordFlow 标签页里只有一个真正发声与解码采样，
+   * 避免连点 Dock 新开标签页时每页各吃 ~384MB 并各自播放声音；用户切回旧标签点击后自动接管。 */
+  private initAudioLeadership(): void {
+    const KEY = 'chordflow_audio_owner';
+    const tabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const readOwner = (): { id: string; at: number } | null => {
+      try {
+        return JSON.parse(localStorage.getItem(KEY) ?? 'null') as { id: string; at: number } | null;
+      } catch {
+        return null;
+      }
+    };
+    const claim = (force = false): void => {
+      const owner = readOwner();
+      if (!force && owner && owner.id !== tabId && Date.now() - owner.at < 15_000) return;
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ id: tabId, at: Date.now() }));
+      } catch {
+        /* localStorage 不可用时退化为各页独立 */
+        this.engine.exitStandby();
+        return;
+      }
+      this.engine.exitStandby();
+    };
+    // 新打开的标签页是当前用户正在看的页面：直接接管主控权，旧标签收到 storage 事件后进入 standby
+    claim(true);
+    window.addEventListener('storage', (e) => {
+      if (e.key !== KEY) return;
+      const owner = readOwner();
+      if (!owner) return;
+      if (owner.id === tabId) this.engine.exitStandby();
+      else this.engine.enterStandby();
+    });
+    // 用户主动点到本窗口（点击/按键/触摸）时夺回主控权
+    const claimOnInteract = () => claim(true); // 用户显式操作哪个窗口，哪个窗口就是主控
+    window.addEventListener('pointerdown', claimOnInteract, { capture: true });
+    window.addEventListener('keydown', claimOnInteract, { capture: true });
+    // 心跳续租 + 失主接管（关闭标签后其他标签最迟 15s 自动接管）
+    window.setInterval(() => {
+      if (this.engine.isStandby()) claim(false);
+      else claim(true);
+    }, 4000);
+    window.addEventListener('pagehide', () => {
+      const owner = readOwner();
+      if (owner && owner.id === tabId) {
+        try {
+          localStorage.removeItem(KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+  }
+
+  private initDiskSyncRecovery(): void {
+    let toastAt = 0;
+    window.addEventListener('chordflow:disk-sync-failed', () => {
+      const now = Date.now();
+      if (now - toastAt < 30_000) return; // 30 秒内最多提示一次，不刷屏
+      toastAt = now;
+      this.toast.show(t('app.disk-sync-failed'));
+    });
+  }
+
   private initWindowSizeAlert(): void {
     const check = () => this.updateWindowSizeAlert();
     $('maximize-now').addEventListener('click', () => {
@@ -903,9 +1008,27 @@ class Trainer implements SettingsHost {
       this.updateOverflowConfigEntry();
       // 媒体查询会改 --tape-cell：行高变了必须重新量、原地重新落位，否则带子会偏出窗口
       this.scheduleTapeRelayout();
+      // 拖拽结束（停顿 90ms）后做一次回行 FLIP 与高度补间，避免拖动过程中每帧生成动画
+      window.clearTimeout(this.podResizeFlipTimer);
+      this.podResizeFlipTimer = window.setTimeout(() => {
+        const oldSnapshot = this.podStableSnapshot;
+        const oldH = this.podStableHeight;
+        const newH = $('control-pod').offsetHeight;
+        playLayoutFrames(oldSnapshot);
+        if (oldH > 0) animatePodHeight(oldH, newH);
+        this.schedulePodShellHeightSync();
+      }, 90);
     });
+    // 尺寸闭环：摘要字数变长、胶囊折行、计时器列宽变化时，只要控制舱实际高度变了就同步外壳
+    if (typeof ResizeObserver !== 'undefined') {
+      this.podResizeObserver = new ResizeObserver(() => {
+        this.updatePodShellHeight();
+      });
+      this.podResizeObserver.observe($('control-pod'));
+    }
     check();
     this.updateOverflowConfigEntry();
+    this.captureStablePodSnapshot();
   }
 
   /** 内容横向溢出时显示固定配置入口，避免滚动条被隐藏后无法点开配置 */
@@ -1124,6 +1247,11 @@ class Trainer implements SettingsHost {
     $('audio-status').addEventListener('click', () => {
       if (!this.engine.isAudioActive()) {
         void this.engine.unlock(true);
+        return;
+      }
+      // 已激活但音色离线 / 失败：点击立即探测并补载（不必等自动重连的 5 秒间隔或刷新页面）
+      if (this.lastAudioStatus === 'offline' || this.lastAudioStatus === 'error') {
+        this.engine.retrySamples();
       }
     });
   }
@@ -1230,21 +1358,21 @@ class Trainer implements SettingsHost {
   /**
    * 首屏激活引导的显隐严格跟随音频真实状态：
    * - ready（音频已激活）→ 消失；
-   * - idle / loading / error → 保留，按钮文案随之变化（error 明确为重试）。
+   * - idle / loading / error / offline → 保留，按钮文案随之变化（error / offline 明确为重试）。
    * 不再以“点击过按钮”为消失条件，避免解锁失败后引导提前消失造成无声困惑。
    */
-  private syncStarterGuide(s: 'idle' | 'loading' | 'ready' | 'error'): void {
+  private syncStarterGuide(s: AudioStatus): void {
     const guide = $('starter-guide');
     const btn = $('audio-activate') as HTMLButtonElement;
     if (!guide || !btn) return;
     guide.classList.toggle('hidden', s === 'ready');
     btn.textContent = s === 'ready' ? t('app.sound')
       : s === 'loading' ? t('app.loading-2')
-        : s === 'error' ? t('app.retry') : t('pod.enable-sound');
+        : s === 'error' || s === 'offline' ? t('app.retry') : t('pod.enable-sound');
     btn.disabled = s === 'loading' || s === 'ready';
   }
 
-  private updateAudioStatus(s: 'idle' | 'loading' | 'ready' | 'error'): void {
+  private updateAudioStatus(s: AudioStatus): void {
     this.lastAudioStatus = s;
     this.syncStarterGuide(s);
     const el = $('audio-status');
@@ -1258,16 +1386,26 @@ class Trainer implements SettingsHost {
       this.setPillText('audio-status', t('app.ready-2'));
       this.setPillTip('audio-status', `${t('app.ready-2')} · ${t(this.timbreKey())}`);
       el.classList.add('ok', 'compact-status');
+    } else if (s === 'offline') {
+      // 本地服务（5191）没在跑：采样请求全是连接被拒。这和「音色解码失败」不是一回事，
+      // 不能让用户去刷新页面（服务不在时刷新只会看到浏览器无法访问），等它回来会自动补载。
+      this.setPillText('audio-status', t('app.audio-offline'));
+      this.setPillTip('audio-status', t('app.local-service-unreachable'));
+      el.classList.add('warn');
     } else if (s === 'error') {
       this.setPillText('audio-status', t('app.audio-error'));
-      // 红灯要能自证：把「几个采样没解开 + 第一个报什么错」写进气泡，
-      // 免得下次只能说「刷新页面」——缓存坏条目、扩展拦截、解码失败在这里能直接分开。
+      // 红灯要能自证：把「当前音色那个包报了什么错 / 几个采样没解开」写进气泡，
+      // 按 pack 取明细，避免 Rhodes 失败、DX7 成功时拿另一包的数字（如 36/36）糊弄人。
       const rep = this.engine.loadReport;
-      const detail = !rep || !rep.attempted
-        ? ''
-        : rep.loaded === 0
-          ? ` · ${rep.firstError || '0/' + rep.attempted}`
-          : ` · ${rep.loaded}/${rep.attempted}`;
+      const packName = this.state.timbre === 'dx7ep' ? 'dx7' : 'rhodes';
+      const packErr = rep?.packs?.[packName]?.error;
+      const detail = packErr
+        ? ` · ${packErr}`
+        : rep && rep.attempted
+          ? rep.loaded === 0
+            ? ` · ${rep.firstError || '0/' + rep.attempted}`
+            : ` · ${rep.loaded}/${rep.attempted}`
+          : '';
       this.setPillTip('audio-status', t('app.timbre-failed-to-load') + detail);
       el.classList.add('warn');
     } else {
@@ -1276,6 +1414,8 @@ class Trainer implements SettingsHost {
       this.setPillTip('audio-status', t('app.click-once-for-sound'));
       el.classList.add('pulse');
     }
+    // 采样就绪通常也意味着本地服务已恢复：若之前落盘失败过，立即补推一次练习记录
+    if (s === 'ready') flushDiskSyncNow();
     // 音频状态变化会改变节拍播放按钮的提示文案
     this.updateMetroPlay();
   }
@@ -2033,15 +2173,37 @@ class Trainer implements SettingsHost {
     // 惩罚期改为按序分解练习：与当前该弹的分解音音级不符的键同样算错音，照样给滑音。
     const chordMode = this.mode === 'isolated' || this.mode === 'progression';
     const wrongArpKey = this.penaltyActive && mod12(m) !== this.penaltySeq[this.arpSeq];
+    // P0 达标后收尾窗口：外音一律不算错（也不触发变态滑音）；P1 经过音：先观察 120ms 再定性
+    const postSuccessWindow = !this.penaltyActive && this.inPostSuccessWindow();
+    const rawWrong = this.isWrongNote(m);
+    const asPassingCandidate =
+      !this.previewing &&
+      chordMode &&
+      rawWrong &&
+      !postSuccessWindow &&
+      this.isOrnamentPassingEnabled() &&
+      this.passingBudget > 0 &&
+      !this.wrongNotesCounted.has(m);
     const wrongForKey =
       !this.previewing &&
       chordMode &&
-      (this.penaltyActive ? wrongArpKey : this.isWrongNote(m));
+      !postSuccessWindow &&
+      !asPassingCandidate &&
+      (this.penaltyActive ? wrongArpKey : rawWrong);
     const wrongNote = wrongForKey && !this.penaltyActive;
     this.engine.noteOn(m, curved, panBandForMidi(m, low, high), {
       slideDown: wrongForKey && this.isBrutalJudge(),
     });
     this.keyboard.pressed(m, true, curved / 127);
+    if (chordMode && !this.penaltyActive && !rawWrong) {
+      this.recentTargetVelocity = Math.round(this.recentTargetVelocity * 0.7 + curved * 0.3);
+    }
+    if (asPassingCandidate) {
+      this.startPassingCandidate(m, curved);
+    } else if (postSuccessWindow && rawWrong) {
+      if (this.errored.delete(m)) this.keyboard.error(m, false);
+      this.keyboard.passing(m, true);
+    }
     // 琴键刚进入按下态才参与着色：tintFreeKeys 只处理 .pressed 的键，上面那轮检测比按下早一步
     if (this.mode === 'free') this.tintFreeKeys();
     // 惩罚期：逐音判定分解序列（不影响正常发声与琴键亮灯）
@@ -2085,8 +2247,81 @@ class Trainer implements SettingsHost {
     return this.state.judgeMode === 'brutal' && !this.strictForcedLoose;
   }
 
+  /** P1 经过音宽容开关：仅中等/专家档的 isolated / progression 生效 */
+  private isOrnamentPassingEnabled(): boolean {
+    if (this.state.ornamentTolerance !== 'passing') return false;
+    if (this.state.difficultyTier === 'beginner') return false;
+    if (this.mode !== 'isolated' && this.mode !== 'progression') return false;
+    if (this.penaltyActive || this.previewing) return false;
+    return true;
+  }
+
+  /** P0 达标后收尾窗口：和弦已弹对、正等松键或意犹未尽空闲计时时，非目标外音视作加花。
+   * 节拍器推进会在切和弦（applyProgTarget）时 cancelProgFinishing()，窗口自动结束，不会越过下一和弦拍点。 */
+  private inPostSuccessWindow(): boolean {
+    if (this.state.difficultyTier === 'beginner') return false;
+    if (this.penaltyActive || this.previewing) return false;
+    if (this.mode === 'isolated') {
+      return this.pendingReleaseAdvance || this.isoAutoAdvanceTimer !== null;
+    }
+    if (this.mode === 'progression') {
+      // 含节拍器开启后等下一拍推进的空档（progAchieved）：切和弦 applyProgTarget 会统一清零
+      return this.progPendingReleaseAdvance || this.progFinishing || this.progAchieved;
+    }
+    return false;
+  }
+
+  private startPassingCandidate(midi: number, velocity: number): void {
+    const prev = this.passingCandidates.get(midi);
+    if (prev) window.clearTimeout(prev.timer);
+    const timer = window.setTimeout(() => {
+      this.settlePassingCandidate(midi, false);
+    }, PASSING_TONE_MAX_HOLD_MS);
+    this.passingCandidates.set(midi, { at: performance.now(), velocity, timer });
+    this.keyboard.passing(midi, true);
+    if (this.errored.delete(midi)) this.keyboard.error(midi, false);
+  }
+
+  private settlePassingCandidate(midi: number, released: boolean): void {
+    const entry = this.passingCandidates.get(midi);
+    if (!entry) return;
+    this.passingCandidates.delete(midi);
+    window.clearTimeout(entry.timer);
+    const heldMs = performance.now() - entry.at;
+    const velCeiling = Math.min(110, Math.max(42, this.recentTargetVelocity * 0.85));
+    const lightEnough = entry.velocity < velCeiling;
+    const canForgive =
+      released &&
+      heldMs <= PASSING_TONE_MAX_HOLD_MS + 12 &&
+      lightEnough &&
+      this.passingBudget > 0 &&
+      !this.penaltyActive &&
+      (this.mode === 'isolated' || this.mode === 'progression') &&
+      this.state.difficultyTier !== 'beginner';
+
+    this.keyboard.passing(midi, false);
+    if (canForgive) {
+      this.passingBudget--;
+      return;
+    }
+    if (this.held.has(midi)) {
+      this.errored.add(midi);
+      this.keyboard.error(midi, true);
+    }
+    this.registerWrong(midi);
+  }
+
+
+  private clearPassingCandidates(): void {
+    for (const entry of this.passingCandidates.values()) window.clearTimeout(entry.timer);
+    this.passingCandidates.clear();
+    this.keyboard.clearPassing();
+  }
+
   /** 统一记错：连续错误计数、统计、惩罚触发、连对清零（同一物理键按住只计一次） */
   private registerWrong(midi: number | null = null): void {
+    // 达标后收尾窗口内不判错；经过音候选在 120ms 观察期内也不提前判错
+    if (this.inPostSuccessWindow() || (midi !== null && this.passingCandidates.has(midi))) return;
     // 过渡期不判错：
     // ① 刚进入下一和弦的宽限期——旧和弦残音只标红，不累计连续弹错；
     // ② 无节拍器已达标、正等松键切换——用户可能提前按到下一个和弦，别把过渡手型算错。
@@ -2130,6 +2365,8 @@ class Trainer implements SettingsHost {
     const m = this.noteOnShifts.get(rawMidi) ?? this.shifted(rawMidi);
     this.noteOnShifts.delete(rawMidi);
     this.physDown.delete(m);
+    // 经过音候选在物理松键瞬间定性（即使踩着延音踏板也要按时值判断）
+    this.settlePassingCandidate(m, true);
     // 跟弹模式：松键立即撤掉错音红罩（不影响发声释放逻辑）
     if (this.mode === 'follow') this.followView?.handleUserNoteOff(m);
     // 学谱 L2：松键时判定时值（在 releaseNote 前，确保音高未被移调影响）
@@ -2204,6 +2441,12 @@ class Trainer implements SettingsHost {
     this.engine.noteOff(m);
     this.keyboard.pressed(m, false);
     if (this.errored.delete(m)) this.keyboard.error(m, false);
+    const cand = this.passingCandidates.get(m);
+    if (cand) {
+      window.clearTimeout(cand.timer);
+      this.passingCandidates.delete(m);
+    }
+    this.keyboard.passing(m, false);
     this.wrongNotesCounted.delete(m); // 松开后可再次按错并计入，保证「连续弹错 3 次」可达成
     this.updateFreeDetection();
   }
@@ -2626,6 +2869,7 @@ class Trainer implements SettingsHost {
   private startLevelPractice(rootPc: number, quality: string, tier: DifficultyTier): void {
     this.state.difficultyTier = tier;
     this.syncFreeDetectWindow();
+    this.settingsPanel?.syncItem('ornament-tolerance');
     // 档内全色彩：上次可能只留了一个族（池里剩两个和弦），那样「同档」就名不副实
     this.state.isoColorFamilies = ['all'];
     this.isoSubmode = 'sameRoot';
@@ -2860,8 +3104,30 @@ class Trainer implements SettingsHost {
     const target = this.currentTarget();
     if (this.mode === 'free' || !target) return;
 
+    const inWindow = !this.penaltyActive && this.inPostSuccessWindow();
+    // 正在观察的经过音候选对聚合判定「透明」，不计入 extra / held 键数
+    const judgedHeld = [...this.held].filter((m) => !this.passingCandidates.has(m));
+
+    if (inWindow) {
+      // 达标后收尾窗口：外音只保留正常按压反馈（撤掉红罩），不额外描边，避免即兴加花时满屏色框
+      for (const m of [...this.held]) {
+        if (this.isWrongNote(m) || !target.pcs.has(mod12(m))) {
+          if (this.errored.delete(m)) this.keyboard.error(m, false);
+        }
+        this.keyboard.passing(m, false);
+      }
+      for (const m of [...this.errored]) {
+        if (!this.held.has(m)) {
+          this.errored.delete(m);
+          this.keyboard.error(m, false);
+        }
+      }
+      this.setChordMood('ok');
+      return;
+    }
+
     // 错误音标注：不在目标和弦音级内的按住音 → 红色警示（无弹窗、无音效）
-    const extra = [...this.held].filter((m) => !target.pcs.has(mod12(m)));
+    const extra = judgedHeld.filter((m) => !target.pcs.has(mod12(m)));
     for (const m of extra) {
       if (!this.errored.has(m)) {
         this.errored.add(m);
@@ -2869,50 +3135,42 @@ class Trainer implements SettingsHost {
       }
     }
     for (const m of [...this.errored]) {
-      if (!this.held.has(m)) {
+      if (!judgedHeld.includes(m)) {
         this.errored.delete(m);
         this.keyboard.error(m, false);
       }
     }
     // 惩罚期：和弦达成判定挂起，只保留错音红块标注（分解序列判定在 noteOn 时序中逐音进行）
     if (this.penaltyActive) return;
-    // 记错已在 handleNoteOn 按下瞬间即时完成（registerWrong(m)），此处不再重复累加。
-    // 仅对聚合期仍按住、但尚未计入的错音补记（覆盖延音踏板等非常规输入路径）。
     for (const m of extra) if (!this.wrongNotesCounted.has(m)) this.registerWrong(m);
-    // 和弦代号错音视觉：只要当前仍有目标外音按住就保持红色
     if (extra.length > 0) this.setChordMood('wrong');
 
     let achieved: boolean;
     const strictMode = this.state.judgeMode !== 'lenient' && !this.strictForcedLoose;
     if (strictMode) {
-      // 严格把位：每个 MIDI 绝对音高完全一致
-      const a = [...this.held].sort((x, y) => x - y);
+      const a = [...judgedHeld].sort((x, y) => x - y);
       const b = [...target.all].sort((x, y) => x - y);
       achieved = a.length === b.length && a.every((v, i) => v === b[i]);
     } else {
-      // 宽松模式：可换八度，但键数必须与目标一致、必需音级齐全、无目标外音；
-      // 省略根音的兜底允许少按被省掉的根音键，其余情况一律按目标键数收口。
-      const heldPcs = new Set([...this.held].map(mod12));
+      const heldPcs = new Set(judgedHeld.map(mod12));
       const minKeys = target.fallback.kind === 'omitRoot' ? target.requiredPcs.size : target.all.length;
       achieved =
         extra.length === 0 &&
-        this.held.size >= minKeys &&
-        this.held.size <= target.all.length &&
+        judgedHeld.length >= minKeys &&
+        judgedHeld.length <= target.all.length &&
         [...target.requiredPcs].every((pc) => heldPcs.has(pc));
     }
 
-    // 和弦代号文字反馈：错音（红）/ 部分正确（主题色，随进度提亮）/ 按对（绿）
     if (extra.length > 0) {
       this.setChordMood('wrong');
     } else if (achieved) {
       this.setChordMood('ok');
-    } else if (this.held.size === 0) {
+    } else if (judgedHeld.length === 0) {
       this.setChordMood(null);
     } else {
-      // 无错音但和弦未完整：按已弹出的目标音级比例决定主题色透明度
       const heldHit = strictMode
-        ? [...this.held].filter((m) => target.all.includes(m)).length
-        : new Set([...this.held].filter((m) => target.pcs.has(mod12(m))).map(mod12)).size;
+        ? judgedHeld.filter((m) => target.all.includes(m)).length
+        : new Set(judgedHeld.filter((m) => target.pcs.has(mod12(m))).map(mod12)).size;
       const total = strictMode ? target.all.length : Math.max(1, target.requiredPcs.size);
       const progress = heldHit / total;
       if (heldHit > 0) this.setChordMood('partial', progress);
@@ -2920,8 +3178,8 @@ class Trainer implements SettingsHost {
     }
 
     if (achieved) {
-      this.wrongRun = 0; // 弹对打断连续错误计数
-      this.wrongNotesCounted.clear(); // 新一轮交互允许再次记错
+      this.wrongRun = 0;
+      this.wrongNotesCounted.clear();
       recordResult(this.currentUnitKey(), true);
       this.holdTimer = setTimeout(() => this.onAchieved(), DETECTION_WINDOW.HOLD_MS);
     }
@@ -3726,6 +3984,8 @@ class Trainer implements SettingsHost {
       this.isoAutoAdvanceTimer = null;
     }
     this.pendingReleaseAdvance = false;
+    this.passingBudget = PASSING_TONE_BUDGET_PER_CHORD;
+    this.clearPassingCandidates();
     this.isoStreak = 0;
     this.isoGuessShown = false; // 新题重新计数「猜你喜欢」
     if (this.guessAction === 'progression') this.hideArpeggioGuess(); // 换题即收起去进行的提示
@@ -4133,8 +4393,11 @@ class Trainer implements SettingsHost {
             ? 'mode.random-draw-quick-reply'
             : 'mode.one-chord-new-shapes'
     );
+    const innerFrames = captureInnerOptionFrames();
     $('iso-console-summary').textContent = `${strategyLabel} · ${tierLabel}`;
     this.syncStreakStepper();
+    playLayoutFrames(innerFrames);
+    this.schedulePodShellHeightSync();
   }
 
   /** 教学态：和弦类型/难度/策略等点选不得改变指型分组顺序 */
@@ -4401,6 +4664,8 @@ class Trainer implements SettingsHost {
     this.setChordMood(null);
     this.syncProgAura(); // 环境光跟随当前和弦的族色
     this.cancelProgFinishing(); // 新和弦生效：收起命中绿光与切换预告，并退出意犹未尽收尾态
+    this.passingBudget = PASSING_TONE_BUDGET_PER_CHORD;
+    this.clearPassingCandidates();
     // 新和弦恢复常态门槛：弹对 1 次即流转；弹错才进入 3 连对重练，达标后同样进入意犹未尽收尾
     this.progStreak = 0;
     this.progStreakRequired = 1;
@@ -4947,6 +5212,7 @@ class Trainer implements SettingsHost {
   // ---------- 模式与控件 ----------
 
   private setMode(mode: Mode, opts: { skipProgMetronomeHint?: boolean; skipProgSwitchToast?: boolean } = {}): void {
+    const oldPodHeight = $('control-pod').offsetHeight;
     const frames = captureLayoutFrames(); // 切换前先记录共享控件的旧位置
     if (this.previewing) this.stopProgressionPreview(); // 切模式终止演示
     this.followView?.stop();
@@ -4965,6 +5231,7 @@ class Trainer implements SettingsHost {
     // 清掉两种模式的达标收尾态：否则残留的收尾计时会在别的模式下误切题。
     this.pendingReleaseAdvance = false;
     this.cancelProgFinishing();
+    this.clearPassingCandidates();
     this.scoreRepeatCount = 0; // 识谱小节检测计数跨模式不保留
     this.scoreMeasureDirty = false;
     this.keyboard.clearAllMarks();
@@ -5022,8 +5289,9 @@ class Trainer implements SettingsHost {
     this.state.lastMode = mode; // 记忆停留界面：下次启动直接回到这里
     this.persist();
     playLayoutFrames(frames); // 共享控件从旧位置滑到新位置
-    // 模式切换会改变选项行高度：固定控制舱时同步外壳高度，避免主卡重叠或留白
-    window.requestAnimationFrame(() => this.updatePodShellHeight());
+    animatePodHeight(oldPodHeight, $('control-pod').offsetHeight); // 底板高度与行级位移一起过渡
+    // 模式切换会改变选项行高度：固定控制舱时同步外壳高度，并在过渡结束后二次校准
+    window.requestAnimationFrame(() => this.schedulePodShellHeightSync());
   }
 
   private applyModeVisibility(): void {
@@ -5195,6 +5463,7 @@ class Trainer implements SettingsHost {
       if (!btn) return;
       this.state.difficultyTier = btn.dataset.tier as typeof this.state.difficultyTier;
       this.syncFreeDetectWindow();
+      this.settingsPanel?.syncItem('ornament-tolerance');
       // 手动切到中等 / 专家视为主动离开新手教学，解除教学态及所有点选限制
       if (this.state.difficultyTier !== 'beginner') {
         this.teachIdx = -1;
@@ -5404,7 +5673,11 @@ class Trainer implements SettingsHost {
     });
     $('audio-activate').addEventListener('click', () => {
       // 不立即隐藏：由 syncStarterGuide 在 audioStatus 变为 ready 时统一收起；
-      // 解锁失败（error）则保留引导并允许重试。
+      // 解锁失败（error）或服务不在（offline）则保留引导并允许重试，不用等冷却。
+      if (this.engine.isAudioActive() && (this.lastAudioStatus === 'offline' || this.lastAudioStatus === 'error')) {
+        this.engine.retrySamples();
+        return;
+      }
       void this.engine.unlock(true);
     });
     $('full-jingle-btn').addEventListener('click', () => {
@@ -6371,6 +6644,7 @@ class Trainer implements SettingsHost {
       this.toast.repaint(t(this.lastToast.key, ...this.lastToast.args));
     }
     if (this.reportView.isOpen()) this.reportView.render();
+    this.schedulePodShellHeightSync();
   }
 }
 

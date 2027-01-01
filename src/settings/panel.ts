@@ -197,7 +197,8 @@ function syncSeg(refs: FieldRefs, def: SettingDef, host: SettingsHost): void {
   const value = def.read(host);
   const disabled = Boolean(def.disabled?.(host));
   seg.classList.toggle('disabled', disabled);
-  if (disabled) setI18nAttr(seg, 'data-tip', 'app.lenient-forced');
+  if (disabled) setI18nAttr(seg, 'data-tip', def.disabledTip ?? 'app.lenient-forced');
+  else if (def.tip) setI18nAttr(seg, 'data-tip', def.tip);
   else seg.removeAttribute('data-tip');
   seg.querySelectorAll<HTMLButtonElement>('button[data-value]').forEach((b) => {
     b.classList.toggle('active', b.dataset.value === String(value));

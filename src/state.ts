@@ -28,6 +28,8 @@ export type IsoCycle = 'seq' | 'random' | 'circle4';
 
 /** 判定模式三档：宽松（可按八度）/ 严格（绝对音高一致）/ 变态（同严格，错键的音整体向下滑音） */
 export type JudgeMode = 'lenient' | 'strict' | 'brutal';
+/** 经过音加花宽容（P1）：off=只保留达标后收尾宽容；passing=额外宽容 120ms 内的轻触过渡音 */
+export type OrnamentTolerance = 'off' | 'passing';
 
 export const STORAGE_KEY = 'rnb_chord_trainer_v2_state';
 const LEGACY_STORAGE_KEY = 'rnb_chord_trainer_v1_state';
@@ -86,6 +88,8 @@ export interface AppState {
   blindEarMode: boolean;
   /** 判定模式三档（旧存档的 strictInversion 布尔会在读档时迁移过来） */
   judgeMode: JudgeMode;
+  /** 经过音宽容档位：off / passing；新手档运行时强制不生效 */
+  ornamentTolerance: OrnamentTolerance;
   rootFallback: boolean; // 有限音域根音兜底（默认开；关闭后退回强制宽松）
   showFingering: boolean; // 琴键指法参考徽章（新手可关）
   showFamilyTag: boolean; // 答对后短暂提示品质所属色彩族（默认关）
@@ -157,6 +161,7 @@ export const DEFAULT_STATE: AppState = {
   autoRampBpm: false,
   blindEarMode: false,
   judgeMode: 'lenient',
+  ornamentTolerance: 'off',
   rootFallback: true,
   showFingering: true,
   showFamilyTag: false,
@@ -353,6 +358,7 @@ function parseState(raw: Record<string, unknown>): AppState {
       autoRampBpm: !!parsed.autoRampBpm,
       blindEarMode: !!parsed.blindEarMode,
       judgeMode: parseJudgeMode(raw),
+      ornamentTolerance: parsed.ornamentTolerance === 'passing' ? 'passing' : 'off',
       rootFallback: parsed.rootFallback === undefined ? true : !!parsed.rootFallback,
       showFingering: parsed.showFingering === undefined ? true : !!parsed.showFingering,
       showFamilyTag: !!parsed.showFamilyTag,

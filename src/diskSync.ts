@@ -28,6 +28,9 @@ type DiskPayload = Record<string, string | undefined> & { savedAt?: string };
 
 let enabled = false;
 let flushTimer = 0;
+let retryTimer = 0;
+let consecutiveFails = 0;
+let failureNotified = false;
 // 全新的浏览器（本地一条数据都没有）开机时也会自动写一份默认配置；
 // 若直接推送，就会把另一台已练过的浏览器留下的磁盘快照顶掉。
 // 所以全新浏览器先「扣住」推送，等用户第一次真正操作（点按/按键）后才开始同步。
@@ -62,17 +65,53 @@ async function postSnapshot(): Promise<void> {
   if (!enabled || !armed) return;
   const body = readLocalSnapshot();
   if (Object.keys(body).length === 0) return;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 5000);
+  let ok = false;
   try {
     const res = await fetch(ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       keepalive: true,
+      signal: ctrl.signal,
     });
-    if (res.ok) safeSet(MARK_KEY, new Date().toISOString());
+    ok = res.ok;
+    if (ok) safeSet(MARK_KEY, new Date().toISOString());
   } catch {
-    /* 服务没开/已退出：本地存储照常工作，下次有机会再同步 */
+    ok = false;
+  } finally {
+    window.clearTimeout(timer);
   }
+  if (ok) {
+    window.clearTimeout(retryTimer);
+    retryTimer = 0;
+    const recovered = failureNotified;
+    consecutiveFails = 0;
+    failureNotified = false;
+    if (recovered) window.dispatchEvent(new CustomEvent('chordflow:disk-sync-recovered'));
+    return;
+  }
+  consecutiveFails += 1;
+  // 失败后自动补推（3 秒一次，最多连续重试 3 次再交给正常防抖与用户下次操作）
+  if (consecutiveFails < 3 && !retryTimer) {
+    retryTimer = window.setTimeout(() => {
+      retryTimer = 0;
+      void postSnapshot();
+    }, 3000);
+  }
+  if (consecutiveFails >= 2 && !failureNotified) {
+    failureNotified = true;
+    window.dispatchEvent(new CustomEvent('chordflow:disk-sync-failed'));
+  }
+}
+
+/** 本地服务恢复时立即补推一次最新快照 */
+export function flushDiskSyncNow(): void {
+  if (!enabled || !armed || consecutiveFails === 0) return;
+  window.clearTimeout(retryTimer);
+  retryTimer = 0;
+  void postSnapshot();
 }
 
 function scheduleFlush(): void {

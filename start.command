@@ -104,9 +104,9 @@ if [ "$NEED_INSTALL" -eq 1 ]; then
     echo ""
 fi
 
-# ---------- 3. 启动开发服务器（优先用支持 Web MIDI 的浏览器打开） ----------
+# ---------- 3. 启动本地服务（默认静态服务；CHORDFLOW_DEV=1 才走 vite dev） ----------
 PORT=5191
-echo "[启动] 开发服务器: http://localhost:${PORT}"
+echo "[启动] 本地服务: http://localhost:${PORT}"
 echo "        按 Control+C 停止服务；MIDI 键盘输入请用 Chrome / Edge 打开"
 echo ""
 
@@ -128,4 +128,4 @@ cleanup() {
 }
 trap cleanup EXIT
 
-npm run dev -- --port "$PORT" --strictPort
+CHORDFLOW_PORT="$PORT" /bin/bash "$PWD/server/run-server.sh"
