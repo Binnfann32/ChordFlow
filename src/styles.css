@@ -1233,6 +1233,8 @@ html[lang='en'] #mode-group .capsule {
 
 /* 模式胶囊 */
 #mode-group {
+  position: relative;
+  isolation: isolate;
   background: var(--chip-bg);
   border-radius: 999px;
   padding: 3px;
@@ -1260,6 +1262,53 @@ html[lang='en'] #mode-group .capsule {
    用亮度滤镜平滑加深，与 .btn.primary:hover 同一策略 */
 .capsule.active:hover {
   background: var(--accent-grad);
+  filter: brightness(1.08) saturate(1.05);
+}
+
+/* 模式胶囊滑块：激活底色只放在唯一 .mode-thumb 上，按钮本身保持透明，避免一淡出一淡入 */
+.mode-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: 999px;
+  background: var(--accent-grad);
+  box-shadow: var(--accent-glow);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform var(--mode-thumb-dur, 240ms) var(--layout-move-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    width var(--mode-thumb-dur, 240ms) var(--layout-move-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    filter 0.2s ease,
+    opacity 0.15s ease;
+}
+
+.mode-thumb.ready {
+  opacity: 1;
+}
+
+.mode-thumb.no-anim {
+  transition: none !important;
+}
+
+#mode-group .capsule {
+  position: relative;
+  z-index: 1;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color 0.12s ease;
+}
+
+#mode-group .capsule.active,
+#mode-group .capsule.active:hover {
+  background: transparent;
+  box-shadow: none;
+  color: #fff;
+  filter: none;
+}
+
+/* 悬停当前模式时，亮度反馈落在滑块本体上而不是单独文字上 */
+#mode-group:has(.capsule.active:hover) .mode-thumb {
   filter: brightness(1.08) saturate(1.05);
 }
 
@@ -7583,6 +7632,8 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
   --liquid-ease: cubic-bezier(0.32, 0.72, 0, 1);
   /* 顶栏布局位移：320ms / easeOutQuint，供 FLIP 与模式选项滑入共用 */
   --layout-move-dur: 320ms;
+  /* 模式胶囊滑块移动略快于选项组/底板（240ms 对 320ms），共用同一缓动曲线 */
+  --mode-thumb-dur: 240ms;
   --layout-move-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --liquid-scale: 0.94;
   --liquid-rise: -8px;
@@ -7976,6 +8027,12 @@ html[lang='en'] #control-pod #mode-group .capsule {
     transition-duration: 1ms !important;
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-thumb {
+    transition: none !important;
   }
 }
 

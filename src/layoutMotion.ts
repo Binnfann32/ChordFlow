@@ -124,3 +124,74 @@ export function animatePodHeight(oldHeight: number, newHeight: number): void {
       if (podHeightAnim === anim) podHeightAnim = null;
     });
 }
+
+/* ============================================================
+ * 模式胶囊激活滑块（.mode-thumb）
+ * 单一绝对定位背景块随激活按钮平移/变宽，替代两颗按钮各自渐变淡入淡出；
+ * 切换用 --mode-thumb-dur（240ms）+ --layout-move-ease，与选项组/底板曲线一致。
+ * ============================================================ */
+let modeThumbEl: HTMLElement | null = null;
+let modeThumbGroup: HTMLElement | null = null;
+let modeThumbRaf = 0;
+
+/** 同步滑块位置：animate=false 时立即吸附（用于初始化、语言/缩放/窗口尺寸变化） */
+export function syncModeThumb(animate = true): void {
+  const thumb = modeThumbEl;
+  const group = modeThumbGroup;
+  if (!thumb || !group) return;
+  const active =
+    group.querySelector<HTMLElement>('.capsule.active') ??
+    group.querySelector<HTMLElement>('.capsule');
+  if (!active || active.offsetWidth <= 0 || active.offsetHeight <= 0) return;
+
+  const canAnimate = animate && thumb.dataset.placed === '1' && motionEnabled();
+  // 用可视矩形按 zoom 比例反算布局像素，保留小数避免 0.5px 级贴合偏差
+  const gr = group.getBoundingClientRect();
+  const ar = active.getBoundingClientRect();
+  const ratio = active.offsetWidth > 0 ? ar.width / active.offsetWidth : 1;
+  const x = (ar.left - gr.left) / ratio;
+  const y = (ar.top - gr.top) / ratio;
+  const w = ar.width / ratio;
+  const h = ar.height / ratio;
+  if (!canAnimate) thumb.classList.add('no-anim');
+  thumb.style.transform = `translate(${x}px, ${y}px)`;
+  thumb.style.width = `${w}px`;
+  thumb.style.height = `${h}px`;
+  if (thumb.dataset.placed !== '1') {
+    thumb.dataset.placed = '1';
+    thumb.classList.add('ready');
+  }
+  if (!canAnimate) {
+    // 强制样式刷新让无过渡落点先生效，再恢复过渡供下次点击使用
+    void thumb.offsetWidth;
+    thumb.classList.remove('no-anim');
+  }
+}
+
+/** 初始化模式滑块并挂几何监听（按钮/容器尺寸变化、窗口缩放、字体晚加载均自动无动画对齐） */
+export function initModeThumb(): void {
+  const group = document.getElementById('mode-group');
+  if (!group) return;
+  modeThumbGroup = group;
+  let thumb = group.querySelector<HTMLElement>(':scope > .mode-thumb');
+  if (!thumb) {
+    thumb = document.createElement('span');
+    thumb.className = 'mode-thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    group.prepend(thumb);
+  }
+  modeThumbEl = thumb;
+  syncModeThumb(false);
+
+  const snap = () => {
+    window.cancelAnimationFrame(modeThumbRaf);
+    modeThumbRaf = window.requestAnimationFrame(() => syncModeThumb(false));
+  };
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(snap);
+    ro.observe(group);
+    group.querySelectorAll<HTMLElement>('.capsule').forEach((el) => ro.observe(el));
+  }
+  window.addEventListener('resize', snap);
+  document.fonts?.ready.then(snap).catch(() => {});
+}

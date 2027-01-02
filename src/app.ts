@@ -24,7 +24,7 @@ import { BPM_LIMIT, clampBpm, DETECTION_WINDOW } from './constants';
 import { Keyboard, KEYBOARD_RANGES } from './keyboard';
 import { applyRangeFallback, type FallbackResult, type KeyboardSize } from './rangeFallback';
 import { METRONOME_STYLE_HINTS, type MetronomeStyle } from './metronome';
-import { animatePodHeight, captureInnerOptionFrames, captureLayoutFrames, isPodHeightAnimating, playLayoutFrames, type LayoutFrame } from './layoutMotion';
+import { animatePodHeight, captureInnerOptionFrames, captureLayoutFrames, initModeThumb, isPodHeightAnimating, playLayoutFrames, syncModeThumb, type LayoutFrame } from './layoutMotion';
 import {
   AppState,
   legacyStateFound,
@@ -497,6 +497,7 @@ class Trainer implements SettingsHost {
     // tr(p.name) 会在调用时被固化成中文名，即使之后 toast 按新语言重放也改不回来；
     // 且恢复状态并非用户主动切换，本就不该弹「已切换」。节拍器引导等 setLocale 之后再补
     this.setMode(this.state.lastMode, { skipProgMetronomeHint: true, skipProgSwitchToast: true });
+    initModeThumb(); // 在首次恢复模式之后落位，避免滑块从左上角飞入
     this.restoreTimerProgress();
     this.updateTimerDisplay();
     this.updateTimerToggle();
@@ -5244,6 +5245,7 @@ class Trainer implements SettingsHost {
     document.querySelectorAll('#mode-group .capsule').forEach((el) => {
       el.classList.toggle('active', (el as HTMLElement).dataset.mode === mode);
     });
+    syncModeThumb(true);
     if (mode === 'free') {
       this.lastDetection = null;
       this.updateFreeDetection();
