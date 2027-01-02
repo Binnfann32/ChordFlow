@@ -52,6 +52,8 @@ export interface SettingsHost {
   applyKeyboardSize(v: number): void;
   /** 力度曲线（运行时直读 state，无需下发） */
   applyVelocityCurve(v: AppState['velocityCurve']): void;
+  /** 乐器电平（需下发引擎） */
+  applyInstrumentLevelDb(v: number): void;
   /** 鼓组电平（需下发引擎） */
   applyDrumLevelDb(v: number): void;
   /** 音频缓冲策略（下次刷新 / 重启时创建 AudioContext 生效） */
@@ -215,15 +217,31 @@ export const SETTINGS: SettingDef[] = [
     apply: (h, v) => h.applyAudioBufferMode(v as AudioBufferMode),
   },
   {
+    id: 'instrument-level',
+    group: 'audio',
+    kind: 'range',
+    label: 'app.instrument-volume',
+    tip: 'app.instrument-volume-tip',
+    min: -20,
+    max: 0,
+    step: 0.1,
+    format: (v) => `${Number(v).toFixed(1)} dB`,
+    read: (h) => h.state.instrumentLevelDb,
+    write: (h, v) => {
+      h.state.instrumentLevelDb = Number(v);
+    },
+    apply: (h, v) => h.applyInstrumentLevelDb(Number(v)),
+  },
+  {
     id: 'drum-level',
     group: 'audio',
     kind: 'range',
     label: 'app.drum-volume',
     tip: 'app.drums-hogging-the-spotlight',
     min: -20,
-    max: -2,
-    step: 2,
-    format: (v) => `${v} dB`,
+    max: -0.8,
+    step: 0.2,
+    format: (v) => `${Number(v).toFixed(1)} dB`,
     read: (h) => h.state.drumLevelDb,
     write: (h, v) => {
       h.state.drumLevelDb = Number(v);

@@ -35,7 +35,7 @@ export const STORAGE_KEY = 'rnb_chord_trainer_v2_state';
 const LEGACY_STORAGE_KEY = 'rnb_chord_trainer_v1_state';
 
 /** 数据格式版本：结构变化时递增，通过 MIGRATIONS 做字段级升级 */
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 
 /** 缩放档位读档迁移：只接受 UI_SCALES 内的值；旧的 150% / 200% 折算到 130%，其它非法值回落到 100% */
 function migrateUiScale(raw: unknown): UiScale {
@@ -80,8 +80,9 @@ export interface AppState {
   /** BPM 硬性区间由 constants.ts 的 BPM_LIMIT 冻结，禁止运行时放宽 */
   bpm: number; // BPM_LIMIT.MIN ~ BPM_LIMIT.MAX
   metronomeEnabled: boolean;
-  metronomeStyle: MetronomeStyle; // 节拍类型：关 / 经典滴答 / Neo-Soul 摇摆 / 标准四四拍 / Trap 律动鼓组
-  drumLevelDb: number; // 鼓组总线电平（dB）：-20 ~ -2，默认 -8，仅影响鼓组档
+  metronomeStyle: MetronomeStyle; // 节拍类型：关 / 经典滴答 / Neo-Soul 摇摆 / 标准四四拍 / Trap 律动鼓组 / UKG 2-Step 鼓组
+  drumLevelDb: number; // 鼓组总线电平（dB）：-20 ~ -0.8，默认 -8，仅影响鼓组档
+  instrumentLevelDb: number; // 乐器总线电平（dB）：-20 ~ 0，默认 -1.5，涵盖键盘、示范音与启动音乐
   audioOutputId: string; // 音频输出设备 id；'' = 系统默认，由浏览器 setSinkId 应用
   audioBufferMode: AudioBufferMode; // 音频缓冲：低延迟 / 稳定（下次启动创建 AudioContext 时生效）
   autoRampBpm: boolean;
@@ -156,6 +157,7 @@ export const DEFAULT_STATE: AppState = {
   metronomeEnabled: false,
   metronomeStyle: 'off',
   drumLevelDb: -8,
+  instrumentLevelDb: -1.5,
   audioOutputId: '',
   audioBufferMode: 'low',
   autoRampBpm: false,
@@ -223,11 +225,26 @@ function rootOrAll(v: unknown): number {
   return Number.isFinite(n) && n >= 0 && n <= 11 ? n : -1;
 }
 
-/** 鼓组电平兜底：-20 ~ -2dB（步长 2），非法值回落默认 -8 */
+/** 音量电平兜底：非法值回落各自默认值，按给定步长取整并钳制范围 */
+function levelDbOr(v: unknown, fallback: number, max: number, step: number): number {
+  if (v === undefined || v === null || v === '') return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return clamp(Math.round(n / step) * step, -20, max);
+}
+
+function roundDb(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+/** 鼓组电平兜底：-20 ~ -0.8dB（步长 0.2），非法值回落默认 -8 */
 function drumLevelOr(v: unknown): number {
-  if (v === undefined || v === null || v === '') return -8;
-  const n = Math.round(Number(v));
-  return Number.isFinite(n) ? clamp(n, -20, -2) : -8;
+  return roundDb(levelDbOr(v, -8, -0.8, 0.2));
+}
+
+/** 乐器电平兜底：-20 ~ 0dB（步长 0.1），非法值回落默认 -1.5 */
+function instrumentLevelOr(v: unknown): number {
+  return roundDb(levelDbOr(v, -1.5, 0, 0.1));
 }
 
 function validChord(c: unknown): boolean {
@@ -264,6 +281,8 @@ function normalizeCustomProgression(p: unknown): unknown {
 const MIGRATIONS: Record<number, (s: Record<string, unknown>) => Record<string, unknown>> = {
   // v1 → v2：字段名保持一致；历史音色 id（dx7 / fm / organ）由 parseState 统一映射
   1: (s) => ({ ...s }),
+  // v2 → v3：乐器音量默认值从 -0.8dB 调整为 -1.5dB；旧存档里停在旧默认值的记录迁到新默认
+  2: (s) => (s.instrumentLevelDb === -0.8 ? { ...s, instrumentLevelDb: -1.5 } : s),
 };
 
 function safeParseObject(raw: string): Record<string, unknown> | null {
@@ -353,6 +372,7 @@ function parseState(raw: Record<string, unknown>): AppState {
       metronomeEnabled: false,
       metronomeStyle: isMetronomeStyle(parsed.metronomeStyle) ? parsed.metronomeStyle : 'off',
       drumLevelDb: drumLevelOr(parsed.drumLevelDb),
+      instrumentLevelDb: instrumentLevelOr(parsed.instrumentLevelDb),
       audioOutputId: typeof parsed.audioOutputId === 'string' ? parsed.audioOutputId : '',
       audioBufferMode: parsed.audioBufferMode === 'stable' ? 'stable' : 'low',
       autoRampBpm: !!parsed.autoRampBpm,

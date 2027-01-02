@@ -46,6 +46,7 @@ export const fr: Partial<Record<I18nKey, string>> = {
   'app.audio-buffer-low': 'Faible latence',
   'app.audio-buffer-stable': 'Stable',
   'app.drum-volume': 'Volume batterie',
+  'app.instrument-volume': 'Volume instruments',
 
   'app.keyboard-octave': 'Clavier et octave',
   'app.keyboard-size': 'Taille du clavier',

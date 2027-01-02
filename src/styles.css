@@ -6011,9 +6011,10 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
   line-height: 1.5;
   color: var(--text-primary);
   letter-spacing: 0.2px;
-  flex-wrap: wrap;
+  /* 浮层形态保持单行：文案变长时让正文自己换行，按钮与关闭 × 不再被挤到下一行 */
+  flex-wrap: nowrap;
   justify-content: center;
-  background: color-mix(in srgb, var(--pod-solid) 62%, transparent);
+  background: color-mix(in srgb, var(--pod-solid) 20%, transparent);
   border: 1px solid color-mix(in srgb, var(--text-secondary) 14%, transparent);
   backdrop-filter: blur(18px) saturate(120%);
   -webkit-backdrop-filter: blur(18px) saturate(120%);
@@ -6179,11 +6180,21 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
 
 .ag-text {
   opacity: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ag-text:not(.ag-sub) {
+  flex: 0 1 auto;
 }
 
 .ag-sub {
   opacity: 0.9;
   white-space: nowrap;
+}
+
+.ag-sub:empty {
+  display: none;
 }
 
 /* 关闭入口：平时半透明小 ×，hover 才泛起一点底色，不与主按钮争视觉 */
@@ -6217,6 +6228,7 @@ html[data-theme='light'] .tape-row[data-state="current"] .tape-symbol {
 /* 「猜」提示主按钮：与胶囊同色系的小胶囊按钮，无边框无阴影。
    只作用于 .ag-btn，避免误伤单和弦反馈行的 #iso-next-btn。 */
 .arpeggio-guess .ag-btn {
+  flex: none;
   padding: 4px 12px;
   border: 0;
   border-radius: 999px;

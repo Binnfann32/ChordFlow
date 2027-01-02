@@ -332,6 +332,11 @@ export function applyVelocityCurve(velocity: number, curve: VelocityCurve): numb
   return Math.round(Math.max(1, mapped * 127));
 }
 
+/** dB → 线性幅度：乐器总线电平以 dB 存储，写入 Tone.Gain 时统一换算 */
+function dbToGain(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
 export class AudioEngine {
   /** 七档乐器实例与等功率声像节点；第 3 档为中心，供预览 / 启动音乐复用 */
   private panBands: Tone.Panner[] = [];
@@ -350,6 +355,8 @@ export class AudioEngine {
   private distortion: Tone.Distortion | null = null;
   /** 键盘总线 chorus：只挂在 lowShelf → compressor 之间，鼓总线直挂 compressor 不受影响 */
   private chorus: Tone.Chorus | null = null;
+  /** 乐器总线电平：挂在 chorus 之后、compressor 之前，涵盖键盘、示范音与启动音乐 */
+  private instrumentBus: Tone.Gain | null = null;
   private compressor: Tone.Compressor | null = null;
   private limiter: Tone.Limiter | null = null;
   private meter: Tone.Meter | null = null;
@@ -357,6 +364,8 @@ export class AudioEngine {
   private drumMachine: DrumMachine | null = null;
   /** 鼓组总线电平（dB）：音频未解锁时先记住，建链时下发给 DrumMachine */
   private drumLevelDb = -8;
+  /** 乐器总线电平（dB）：音频未解锁时先记住，建链时写入 instrumentBus */
+  private instrumentLevelDb = -1.5;
   /** 当前节拍类型档位（默认关，零节拍 / 鼓组开销） */
   private metroStyle: MetronomeStyle = 'off';
   private statusCb: ((s: AudioStatus) => void) | null = null;
@@ -1167,19 +1176,23 @@ export class AudioEngine {
           release: 0.2,
         });
         const limiter = new Tone.Limiter(-0.5).toDestination();
+        // 乐器总线电平：chorus 之后、compressor 之前，统一控制键盘演奏 / 示范音 / 启动音乐；
+        // 鼓组走自己的 drumBus，不经过这里，二者各自独立调节。
+        const instrumentBus = new Tone.Gain(dbToGain(this.instrumentLevelDb)).connect(compressor);
         // 电平表插在压缩器与限幅器之间（pass-through，不改变电平），
         // 用于自检输出峰值、判断是否触到限幅削波
         const meter = new Tone.Meter({ smoothing: 0 });
         distortion.connect(filter);
         filter.connect(lowShelf);
         lowShelf.connect(chorus);
-        chorus.connect(compressor);
+        chorus.connect(instrumentBus);
         compressor.connect(meter);
         meter.connect(limiter);
         this.velocityFilter = filter;
         this.lowShelf = lowShelf;
         this.distortion = distortion;
         this.chorus = chorus;
+        this.instrumentBus = instrumentBus;
         this.compressor = compressor;
         this.limiter = limiter;
         this.meter = meter;
@@ -1718,6 +1731,38 @@ export class AudioEngine {
     this.scheduleChordNotes(inst, midis, spec, this.metro.bpm, Tone.now() + 0.03, octaveShift);
   }
 
+  /**
+   * 单和弦示范：先一记下扫弦（由低到高快速扫过），再落成一次柱式和弦。
+   * 单和弦判定要求整组键同时按住，用分解琶音示范会让人误以为拆开弹也能过关。
+   */
+  previewChordAsStrumBlock(midis: number[], octaveShift = 0): void {
+    const inst = this.activeInstrument();
+    if (!inst || !this.isReady() || midis.length === 0) return;
+    const notes = [...new Set(midis)].sort((a, b) => a - b);
+    const at = Tone.now() + 0.03;
+    const strumStep = 0.12;
+    // 下扫弦：低音先起，高音快速跟上，每个音留一点余响但不拖成分解
+    notes.forEach((note, i) => {
+      const t = notes.length > 1 ? i / (notes.length - 1) : 0;
+      inst.triggerAttackRelease(
+        midiToName(this.shiftPreviewNote(note, octaveShift)),
+        0.34,
+        at + i * strumStep,
+        this.gainCurve(0.84 - t * 0.1)
+      );
+    });
+    // 等扫弦余音收干净，再整组同时按下并保持，示范真正过关的柱式和弦指法
+    const blockAt = at + Math.max(0, notes.length - 1) * strumStep + 0.46;
+    for (const note of notes) {
+      inst.triggerAttackRelease(
+        midiToName(this.shiftPreviewNote(note, octaveShift)),
+        1.35,
+        blockAt,
+        this.gainCurve(0.82)
+      );
+    }
+  }
+
   /** 跟弹视图读取的音频时钟（秒）；所有排程与 UI 播放头共用这一时间基准 */
   getAudioTime(): number {
     return this.ctx.currentTime;
@@ -1874,7 +1919,7 @@ export class AudioEngine {
   // ---------- 节拍器 ----------
 
   /**
-   * 切换节拍类型（关 / 经典滴答 / Neo-Soul 摇摆鼓组 / 标准四四拍鼓组 / Trap 律动鼓组）。
+   * 切换节拍类型（关 / 经典滴答 / Neo-Soul 摇摆鼓组 / 标准四四拍鼓组 / Trap 律动鼓组 / UKG 鼓组）。
    * 切到关或滴答档时立即掐掉鼓组余音；切到鼓组档时合成器在首个鼓点才懒加载。
    */
   setMetronomeStyle(style: MetronomeStyle): void {
@@ -1907,6 +1952,13 @@ export class AudioEngine {
   setDrumLevelDb(db: number): void {
     this.drumLevelDb = db;
     this.drumMachine?.setLevelDb(db);
+  }
+
+  /** 设置乐器总线电平（dB）；未解锁时只记值，unlock 建链后补设 */
+  setInstrumentLevelDb(db: number): void {
+    this.instrumentLevelDb = db;
+    if (!this.instrumentBus) return;
+    this.instrumentBus.gain.setTargetAtTime(dbToGain(db), Tone.now(), 0.015);
   }
 
   setBpm(bpm: number): void {

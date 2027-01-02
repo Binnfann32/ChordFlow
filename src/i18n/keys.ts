@@ -95,6 +95,7 @@ export const METRONOME_STYLE_KEY: Record<string, I18nKey> = {
   'neoSoul': 'app.neo-soul-swing-drums',
   'fourFloor': 'app.standard-4-4-drums',
   'trap': 'app.trap-groove-drums-long',
+  'ukg': 'app.uk-garage-two-step-drums-long',
 };
 
 /** 和弦族（族 id → 键） */

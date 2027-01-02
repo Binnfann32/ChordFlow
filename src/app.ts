@@ -396,7 +396,8 @@ class Trainer implements SettingsHost {
     // 启动音乐由用户配置决定，默认开启；桌面壳与网页端共用同一偏好
     this.engine.setStartupJingleEnabled(this.state.startupJingleEnabled);
     this.engine.setTimbre(this.state.timbre);
-    // 鼓组电平先记入引擎；音频解锁建链时自动补设，无需等待解锁
+    // 乐器 / 鼓组电平先记入引擎；音频解锁建链时自动补设，无需等待解锁
+    this.engine.setInstrumentLevelDb(this.state.instrumentLevelDb);
     this.engine.setDrumLevelDb(this.state.drumLevelDb);
     // 节拍类型在启动节拍器之前下发；默认 off 不自动起拍，需用户点 ▶
     this.engine.setMetronomeStyle(this.state.metronomeStyle);
@@ -2042,6 +2043,11 @@ class Trainer implements SettingsHost {
     this.state.velocityCurve = curve;
   }
 
+  /** 乐器电平：实时下发引擎（未解锁时引擎内部只记值，解锁后补设） */
+  applyInstrumentLevelDb(db: number): void {
+    this.engine.setInstrumentLevelDb(db);
+  }
+
   /** 鼓组电平：实时下发引擎（未解锁时引擎内部只记值，解锁后补设） */
   applyDrumLevelDb(db: number): void {
     this.engine.setDrumLevelDb(db);
@@ -2743,9 +2749,8 @@ class Trainer implements SettingsHost {
     this.guessSaveTarget = opts.saveChords ?? null;
     $('arpeggio-guess-text').textContent = opts.text;
     $('arpeggio-guess-btn').textContent = opts.actionLabel;
-    // 第三段说明只在「去看进行」时出现；自由弹奏那条保持单行克制
-    $('arpeggio-guess-sub').textContent =
-      opts.action === 'progression' ? t('app.hear-what-it-flows') : '';
+    // 说明并进按钮文案，不再单独占一段，避免长句把提示条撑成两行
+    $('arpeggio-guess-sub').textContent = '';
     const el = $('arpeggio-guess');
     // 自由弹奏的提示内联在卷帘下方（原说明文字的位置）；去进行的提示仍浮在浮岛底部
     const inline = opts.action !== 'progression';
@@ -3056,7 +3061,7 @@ class Trainer implements SettingsHost {
     this.isoGuessShown = true;
     this.showGuessHint({
       text: t('app.sounds-like-you-really', spec.symbol),
-      actionLabel: t('app.tap-here'),
+      actionLabel: t('app.hear-what-it-flows'),
       action: 'progression',
       progression: match,
     });
@@ -6326,8 +6331,14 @@ class Trainer implements SettingsHost {
     const spec = this.mode === 'isolated' ? this.isoCurrentChord?.spec : this.chords[this.chordIdx]?.spec;
     if (!target) return;
     this.engine.suppressJingle(); // 明确试听，跳过启动引导音乐
-    void this.engine.unlock().then(() =>
-      this.engine.previewChord(target.all, spec, this.state.previewOctaveShift));
+    void this.engine.unlock().then(() => {
+      if (this.mode === 'isolated') {
+        // 单和弦要整组同时按住才算过：示范下扫弦接柱式和弦，不示范分解
+        this.engine.previewChordAsStrumBlock(target.all, this.state.previewOctaveShift);
+        return;
+      }
+      this.engine.previewChord(target.all, spec, this.state.previewOctaveShift);
+    });
   }
 
   /**
