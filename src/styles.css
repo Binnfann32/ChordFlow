@@ -112,6 +112,10 @@ html[data-theme='light'] {
     inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --menu-border: rgba(15, 23, 42, 0.13);
   --menu-shadow: 0 18px 44px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  /* 悬浮提示：日间用近白实底 + 深色字，与菜单/底舱同属一套浅色材质 */
+  --tooltip-bg: #fbfcfe;
+  --tooltip-fg: #17191d;
+  --tooltip-shadow: 0 6px 18px rgba(15, 23, 42, 0.16), inset 0 0 0 1px rgba(15, 23, 42, 0.1);
 }
 
 html[data-theme='dark'] {
@@ -180,6 +184,9 @@ html[data-theme='dark'] {
     inset 0 1px 0 rgba(255, 255, 255, 0.16);
   --menu-border: rgba(255, 255, 255, 0.14);
   --menu-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --tooltip-bg: #161b26;
+  --tooltip-fg: #f4f7fb;
+  --tooltip-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
 
 * {
@@ -2087,9 +2094,9 @@ html[data-theme='light'] .library-menu {
   max-width: min(260px, calc(100vw - 24px));
   padding: 6px 10px;
   border-radius: 8px;
-  /* 实底：半透明会让下方按钮文字透出来，和气泡叠成视觉噪音 */
-  background: #161b26;
-  color: #f4f7fb;
+  /* 实底：半透明会让下方按钮文字透出来，和气泡叠成视觉噪音；颜色跟随明暗主题 */
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
   font-size: 11px;
   line-height: 1.45;
   letter-spacing: 0.3px;
@@ -2097,7 +2104,7 @@ html[data-theme='light'] .library-menu {
   /* 宿主按钮常带 white-space:nowrap；这里必须重置，否则长文案不会折行 */
   white-space: normal;
   overflow-wrap: anywhere;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--tooltip-shadow);
   opacity: 0;
   pointer-events: none;
   transform: translateY(4px);
@@ -2124,12 +2131,12 @@ html[data-theme='light'] .library-menu {
 
 .app-tooltip:not(.tip-down)::before {
   bottom: -6px;
-  border-top-color: #161b26;
+  border-top-color: var(--tooltip-bg);
 }
 
 .app-tooltip.tip-down::before {
   top: -6px;
-  border-bottom-color: #161b26;
+  border-bottom-color: var(--tooltip-bg);
 }
 
 /* ---------- 实时按键力度条（屏幕右侧，按下时弹出） ---------- */

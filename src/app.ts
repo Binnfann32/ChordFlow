@@ -2226,11 +2226,15 @@ class Trainer implements SettingsHost {
       this.freeDetector.noteOn(m, velocity, performance.now()); // 识别引擎：落键进 onset 组
       this.scheduleFreeTick();
     }
-    // 连对达标后的收尾阶段：任何按键都视为仍在演奏，推迟自动切换
-    if (this.mode === 'isolated' && this.isoAutoAdvanceTimer) this.startReleaseAdvanceTimer();
-    // 进行模式达标后：只要还按着键就等松手；已松开则空闲 600ms 再切（松键即切）
-    if (this.mode === 'progression' && (this.progFinishing || this.progPendingReleaseAdvance)) {
-      this.startProgReleaseAdvanceTimer();
+    // 连对达标后的收尾阶段：按键还按在手上时先暂停空闲计时，真正松手后再由 handleNoteOff 重新起表
+    if (this.mode === 'isolated' && this.isoAutoAdvanceTimer) {
+      clearTimeout(this.isoAutoAdvanceTimer);
+      this.isoAutoAdvanceTimer = null;
+    }
+    // 进行模式同理：弹错重练的「意犹未尽」多弹期间不能被计时器提前切走
+    if (this.mode === 'progression' && this.progAutoAdvanceTimer) {
+      clearTimeout(this.progAutoAdvanceTimer);
+      this.progAutoAdvanceTimer = null;
     }
     // 力度感应灵敏度重映射（soft/linear/hard），再交给发声引擎与琴键发光亮度
     const curved = applyVelocityCurve(velocity, this.state.velocityCurve);
@@ -2476,6 +2480,7 @@ class Trainer implements SettingsHost {
    */
   private startReleaseAdvanceTimer(): void {
     if (this.mode !== 'isolated') return;
+    if (this.held.size > 0) return; // 手还按着键：等松手后再起表，避免按住时被切走
     if (this.isoAutoAdvanceTimer) clearTimeout(this.isoAutoAdvanceTimer);
     // 「猜你喜欢」提示正在显示时，把切题延到与提示同寿：用户双手刚离开琴键，
     // 不能 1.2 秒就把题和提示一起收走，得留出挪鼠标点「点击这里」的时间。
@@ -2494,6 +2499,7 @@ class Trainer implements SettingsHost {
   private startProgReleaseAdvanceTimer(): void {
     if (this.mode !== 'progression') return;
     if (!this.progFinishing && !this.progPendingReleaseAdvance) return;
+    if (this.held.size > 0) return; // 手还按着键：等松手后再起表，避免按住时被切走
     if (this.progAutoAdvanceTimer) clearTimeout(this.progAutoAdvanceTimer);
     this.progAutoAdvanceTimer = setTimeout(() => {
       if (this.mode !== 'progression') return;
@@ -2867,6 +2873,7 @@ class Trainer implements SettingsHost {
     if (this.mode !== 'isolated') return;
     // 正处于达标收尾（已排队的切题 / 等松键）：用正常节奏重排，不再受提示影响
     if (this.isoAutoAdvanceTimer || this.pendingReleaseAdvance) {
+      if (this.held.size > 0) return; // 手还按着：保留 pending，松手后由 handleNoteOff 重新起表
       this.pendingReleaseAdvance = false;
       this.startReleaseAdvanceTimer();
     }
@@ -3198,6 +3205,15 @@ class Trainer implements SettingsHost {
         }
       }
       this.setChordMood('ok');
+      // 意犹未尽多弹：达标收尾期间再完整按对一次目标键，仍记一次超额巩固；
+      // 只认完整命中的目标和弦，夹着外音的即兴加花不计数。
+      const extraHoldActive =
+        this.mode === 'isolated'
+          ? this.isoStreakTarget > 0 && this.isoStreak >= this.isoStreakTarget
+          : this.mode === 'progression' && this.progFinishing;
+      if (extraHoldActive && this.isTargetHeld(judgedHeld, target)) {
+        this.holdTimer = setTimeout(() => this.onAchieved(), DETECTION_WINDOW.HOLD_MS);
+      }
       return;
     }
 
@@ -3220,21 +3236,8 @@ class Trainer implements SettingsHost {
     for (const m of extra) if (!this.wrongNotesCounted.has(m)) this.registerWrong(m);
     if (extra.length > 0) this.setChordMood('wrong');
 
-    let achieved: boolean;
     const strictMode = this.state.judgeMode !== 'lenient' && !this.strictForcedLoose;
-    if (strictMode) {
-      const a = [...judgedHeld].sort((x, y) => x - y);
-      const b = [...target.all].sort((x, y) => x - y);
-      achieved = a.length === b.length && a.every((v, i) => v === b[i]);
-    } else {
-      const heldPcs = new Set(judgedHeld.map(mod12));
-      const minKeys = target.fallback.kind === 'omitRoot' ? target.requiredPcs.size : target.all.length;
-      achieved =
-        extra.length === 0 &&
-        judgedHeld.length >= minKeys &&
-        judgedHeld.length <= target.all.length &&
-        [...target.requiredPcs].every((pc) => heldPcs.has(pc));
-    }
+    const achieved = this.isTargetHeld(judgedHeld, target);
 
     if (extra.length > 0) {
       this.setChordMood('wrong');
@@ -3258,6 +3261,24 @@ class Trainer implements SettingsHost {
       recordResult(this.currentUnitKey(), true);
       this.holdTimer = setTimeout(() => this.onAchieved(), DETECTION_WINDOW.HOLD_MS);
     }
+  }
+
+  /** 按住的音是否完整命中目标和弦（严格 / 变态按绝对音高；宽松按音级且不夹外音） */
+  private isTargetHeld(judgedHeld: number[], target: Target): boolean {
+    const strictMode = this.state.judgeMode !== 'lenient' && !this.strictForcedLoose;
+    if (strictMode) {
+      const a = [...judgedHeld].sort((x, y) => x - y);
+      const b = [...target.all].sort((x, y) => x - y);
+      return a.length === b.length && a.every((v, i) => v === b[i]);
+    }
+    if (judgedHeld.some((m) => !target.pcs.has(mod12(m)))) return false;
+    const heldPcs = new Set(judgedHeld.map(mod12));
+    const minKeys = target.fallback.kind === 'omitRoot' ? target.requiredPcs.size : target.all.length;
+    return (
+      judgedHeld.length >= minKeys &&
+      judgedHeld.length <= target.all.length &&
+      [...target.requiredPcs].every((pc) => heldPcs.has(pc))
+    );
   }
 
   /** 统计采集的练习单元：当前目标和弦代号（如 Bb9），自由弹奏不采集 */
