@@ -566,6 +566,8 @@ export const jp = {
   'app.judge-lenient-tip': '八度ずらし可。音名と鍵数が合えば正解です。',
   'app.judge-strict-tip': 'すべての音高と鍵数が完全に一致すること。',
   'app.judge-brutal-tip': '厳格と同じ判定。打ち間違えた鍵の音は全体が下へすべります。',
+  'app.judge-brutal-blocked-by-ornament': '「経過音」がオンの間は鬼畜判定を選べません。先にオフにしてください。',
+  'app.ornament-brutal-fallback': '経過音の寛容と鬼畜判定は併用できないため、判定を「緩め」に戻しました。',
   'app.strict-every-pitch-counts': '緩めは八度ずらし可。厳格は全音高一致。鬼畜は誤った鍵の音がすべり落ちます。',
   'app.sunny-gospel-iv-i': '陽の福音四一進行',
   'app.sunny-iv-v-iii': '陽の四五三六進行',

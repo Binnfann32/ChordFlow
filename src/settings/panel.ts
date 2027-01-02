@@ -201,8 +201,13 @@ function syncSeg(refs: FieldRefs, def: SettingDef, host: SettingsHost): void {
   else if (def.tip) setI18nAttr(seg, 'data-tip', def.tip);
   else seg.removeAttribute('data-tip');
   seg.querySelectorAll<HTMLButtonElement>('button[data-value]').forEach((b) => {
+    const opt = def.options?.find((o) => o.value === b.dataset.value);
+    const optDisabled = !disabled && Boolean(opt?.disabled?.(host));
     b.classList.toggle('active', b.dataset.value === String(value));
-    b.disabled = disabled;
+    b.disabled = disabled || optDisabled;
+    if (optDisabled) setI18nAttr(b, 'data-tip', opt?.disabledTip ?? opt?.tip ?? 'app.lenient-forced');
+    else if (opt?.tip) setI18nAttr(b, 'data-tip', opt.tip);
+    else b.removeAttribute('data-tip');
   });
 }
 

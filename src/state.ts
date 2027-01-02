@@ -358,7 +358,9 @@ function parseState(raw: Record<string, unknown>): AppState {
       autoRampBpm: !!parsed.autoRampBpm,
       blindEarMode: !!parsed.blindEarMode,
       judgeMode: parseJudgeMode(raw),
-      ornamentTolerance: parsed.ornamentTolerance === 'passing' ? 'passing' : 'off',
+      // 变态判定与经过音宽容互斥：旧存档若两者同时为真，保留变态并关闭经过音
+      ornamentTolerance:
+        parseJudgeMode(raw) !== 'brutal' && parsed.ornamentTolerance === 'passing' ? 'passing' : 'off',
       rootFallback: parsed.rootFallback === undefined ? true : !!parsed.rootFallback,
       showFingering: parsed.showFingering === undefined ? true : !!parsed.showFingering,
       showFamilyTag: !!parsed.showFamilyTag,

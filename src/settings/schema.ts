@@ -6,7 +6,7 @@
  * 现在所有设置项集中在这里声明，面板由 src/settings/panel.ts 按描述渲染并绑定，
  * 新增一项只需要：加一条 SETTINGS 描述 + 在 i18n.ts 补一条译文。
  */
-import type { AppState, AudioBufferMode, JudgeMode, Timbre, UiScale } from '../state';
+import type { AppState, AudioBufferMode, JudgeMode, OrnamentTolerance, Timbre, UiScale } from '../state';
 import { t, tr, trf, type Locale, type LocaleMeta } from '../i18n';
 
 export type SettingGroupId = 'tone' | 'audio' | 'keyboard' | 'practice' | 'score' | 'ui' | 'misc';
@@ -36,6 +36,10 @@ export interface SettingOption {
   label: string;
   /** 选项气泡说明（i18n key） */
   tip?: string;
+  /** 单个选项是否应禁用（整组可用时只锁这一档） */
+  disabled?: (host: SettingsHost) => boolean;
+  /** 单选项禁用时的气泡说明（i18n key） */
+  disabledTip?: string;
 }
 
 /** 面板宿主：由 Trainer 实现，面板只依赖这个接口，不认识具体业务 */
@@ -58,6 +62,8 @@ export interface SettingsHost {
   applyPodPin(v: boolean): void;
   /** 判定三档：宽松 / 严格 / 变态 */
   applyJudgeMode(v: JudgeMode): void;
+  /** 加花宽容度：关闭 / 经过音（经过音与变态判定互斥） */
+  applyOrnamentTolerance(v: OrnamentTolerance): void;
   /** 音域兜底 */
   applyRootFallback(v: boolean): void;
   /** 指法参考 */
@@ -278,6 +284,7 @@ export const SETTINGS: SettingDef[] = [
     write: (h, v) => {
       h.state.ornamentTolerance = v === 'passing' ? 'passing' : 'off';
     },
+    apply: (h, v) => h.applyOrnamentTolerance(v === 'passing' ? 'passing' : 'off'),
   },
   {
     id: 'judge-mode',
@@ -289,7 +296,14 @@ export const SETTINGS: SettingDef[] = [
     options: [
       { value: 'lenient', label: 'app.lenient', tip: 'app.judge-lenient-tip' },
       { value: 'strict', label: 'app.strict', tip: 'app.judge-strict-tip' },
-      { value: 'brutal', label: 'app.brutal', tip: 'app.judge-brutal-tip' },
+      {
+        value: 'brutal',
+        label: 'app.brutal',
+        tip: 'app.judge-brutal-tip',
+        // 经过音宽容开启时不开放变态判定（两者互斥）
+        disabled: (h) => h.state.ornamentTolerance === 'passing',
+        disabledTip: 'app.judge-brutal-blocked-by-ornament',
+      },
     ],
     disabled: (h) => h.isStrictForcedLoose(),
     read: (h) => h.state.judgeMode,

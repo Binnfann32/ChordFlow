@@ -564,6 +564,8 @@ export const chs = {
   'app.judge-lenient-tip': '可换八度，音级与键数对即可。',
   'app.judge-strict-tip': '每个音高与键数完全一致。',
   'app.judge-brutal-tip': '同严格；弹错键的音会整体向下滑音后再送出。',
+  'app.judge-brutal-blocked-by-ornament': '加花宽容开着时不开放变态判定；先关掉它再选。',
+  'app.ornament-brutal-fallback': '加花宽容和变态判定不并存，判定已回退到宽松。',
   'app.strict-every-pitch-counts': '宽松可换八度；严格逐个音对；变态在严格之上给错音加下滑。',
   'app.sunny-gospel-iv-i': '阳光福音四一进行',
   'app.sunny-iv-v-iii': '阳光四五三六进行',

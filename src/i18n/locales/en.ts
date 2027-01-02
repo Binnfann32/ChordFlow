@@ -565,6 +565,8 @@ export const en = {
   'app.judge-lenient-tip': 'Octaves free; pitch classes and key count must match.',
   'app.judge-strict-tip': 'Every pitch and the key count match exactly.',
   'app.judge-brutal-tip': 'Same as Strict; a wrong key’s note slides down before output.',
+  'app.judge-brutal-blocked-by-ornament': 'Brutal is off while Passing tones is on — turn it off first.',
+  'app.ornament-brutal-fallback': 'Brutal and ornament tolerance don’t mix — judge mode is back to Lenient.',
   'app.strict-every-pitch-counts': 'Lenient frees octaves; Strict matches every pitch; Brutal slides wrong notes down.',
   'app.sunny-gospel-iv-i': 'Sunny Gospel IV–I',
   'app.sunny-iv-v-iii': 'Sunny IV–V–iii–vi',

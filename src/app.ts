@@ -34,6 +34,7 @@ import {
   type AudioBufferMode,
   type IsoSubmode,
   type JudgeMode,
+  type OrnamentTolerance,
   type Timbre,
   type UiScale,
 } from './state';
@@ -2069,7 +2070,23 @@ class Trainer implements SettingsHost {
 
   /** 判定模式三档：宽松 / 严格 / 变态 */
   applyJudgeMode(mode: JudgeMode): void {
+    // 变态判定与经过音宽容互斥（面板已在经过音开启时禁用变态选项，这里做兜底）
+    if (mode === 'brutal' && this.state.ornamentTolerance === 'passing') {
+      this.state.ornamentTolerance = 'off';
+      this.clearPassingCandidates();
+    }
     this.state.judgeMode = mode;
+    this.syncStrictForced();
+  }
+
+  /** 加花宽容度两档：关闭 / 经过音；打开经过音时若处于变态判定，回退到宽松 */
+  applyOrnamentTolerance(v: OrnamentTolerance): void {
+    this.state.ornamentTolerance = v;
+    if (v === 'passing' && this.state.judgeMode === 'brutal') {
+      this.state.judgeMode = 'lenient';
+      this.clearPassingCandidates();
+      this.showToast('app.ornament-brutal-fallback');
+    }
     this.syncStrictForced();
   }
 
@@ -2230,6 +2247,8 @@ class Trainer implements SettingsHost {
       chordMode &&
       rawWrong &&
       !postSuccessWindow &&
+      // 只有目标和弦音级之外的音才算经过音；目标和弦音的八度重复不享受经过音宽恕
+      this.isPassingToneEligible(m) &&
       this.isOrnamentPassingEnabled() &&
       this.passingBudget > 0 &&
       !this.wrongNotesCounted.has(m);
@@ -2296,10 +2315,17 @@ class Trainer implements SettingsHost {
     return this.state.judgeMode === 'brutal' && !this.strictForcedLoose;
   }
 
-  /** P1 经过音宽容开关：仅中等/专家档的 isolated / progression 生效 */
+  /** 经过音资格：必须是目标和弦音级之外的音（和弦音的八度重复不算经过音） */
+  private isPassingToneEligible(m: number): boolean {
+    const target = this.currentTarget();
+    return !!target && !target.pcs.has(mod12(m));
+  }
+
+  /** P1 经过音宽容开关：仅中等/专家档的 isolated / progression 生效；变态判定不开放（错音要保留即时滑音） */
   private isOrnamentPassingEnabled(): boolean {
     if (this.state.ornamentTolerance !== 'passing') return false;
     if (this.state.difficultyTier === 'beginner') return false;
+    if (this.isBrutalJudge()) return false;
     if (this.mode !== 'isolated' && this.mode !== 'progression') return false;
     if (this.penaltyActive || this.previewing) return false;
     return true;
@@ -4123,6 +4149,7 @@ class Trainer implements SettingsHost {
     }
     this.strictForcedLoose = forced;
     this.syncSettingItem('judge-mode');
+    this.syncSettingItem('ornament-tolerance');
   }
 
   private strictForcedLoose = false;
