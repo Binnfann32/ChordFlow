@@ -1163,7 +1163,7 @@ class Trainer implements SettingsHost {
     });
   }
 
-  /** Tooltip 统一挂在 body 上：按实际尺寸钳制到视口，彻底避开宿主 overflow 裁切 */
+  /** Tooltip 统一挂在 body 上：按布局像素钳制到视口四边，原本会越界时从原位置平滑推回边界内 */
   private initTooltips(): void {
     const tip = document.createElement('div');
     tip.className = 'app-tooltip';
@@ -1171,10 +1171,25 @@ class Trainer implements SettingsHost {
     tip.setAttribute('aria-hidden', 'true');
     document.body.appendChild(tip);
 
+    const GAP = 9;
+    const MARGIN = 8;
+    const TIP_MAX_W = 260;
+    const FADE_DELAY_MS = 350; // 与 CSS .app-tooltip.visible 的 transition-delay 对齐
+    const PUSH_MS = 220;
+    const PUSH_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
     let active: HTMLElement | null = null;
+    let pushAnim: Animation | null = null;
+    const stopPush = () => {
+      if (pushAnim) {
+        pushAnim.cancel();
+        pushAnim = null;
+      }
+    };
 
     const hide = () => {
       active = null;
+      stopPush();
       tip.classList.remove('visible');
       tip.setAttribute('aria-hidden', 'true');
     };
@@ -1185,39 +1200,72 @@ class Trainer implements SettingsHost {
         hide();
         return;
       }
+      if (active === el && tip.classList.contains('visible')) return;
       active = el;
+      stopPush();
       tip.textContent = text;
-      tip.classList.remove('visible');
+      tip.classList.remove('visible', 'tip-down');
 
-      const tipRect = tip.getBoundingClientRect();
+      // 界面缩放（<html> zoom）下：样式里的 left/top 是布局像素，getBoundingClientRect / innerWidth 是放大后的视觉像素。
+      // 统一换算回布局像素再定位与钳制，否则放大后气泡会整体冲出右/下边界。
+      const zoomProp = parseFloat(getComputedStyle(document.documentElement).zoom);
+      const ratio = Number.isFinite(zoomProp) && zoomProp > 0 ? zoomProp : 1;
+      const viewW = window.innerWidth / ratio;
+      const viewH = window.innerHeight / ratio;
+      const margin = MARGIN / ratio;
+      const gap = GAP / ratio;
+      tip.style.maxWidth = `${Math.max(120, Math.min(TIP_MAX_W, viewW - margin * 2))}px`;
+
+      const w = tip.offsetWidth;
+      const h = tip.offsetHeight;
       const hostRect = el.getBoundingClientRect();
-      const gap = 9;
-      const margin = 8;
+      const hostL = hostRect.left / ratio;
+      const hostT = hostRect.top / ratio;
+      const hostW = hostRect.width / ratio;
+      const hostH = hostRect.height / ratio;
 
-      let left = hostRect.left + hostRect.width / 2 - tipRect.width / 2;
-      let top = hostRect.top - gap - tipRect.height;
+      // 期望位置：宿主上方居中；上方放不下翻到下方；下方也放不下则整体钳在视口内
+      const desiredLeft = hostL + hostW / 2 - w / 2;
       let down = false;
-
+      let top = hostT - gap - h;
       if (top < margin) {
-        top = hostRect.bottom + gap;
-        down = true;
+        const below = hostT + hostH + gap;
+        if (below + h <= viewH - margin || below <= margin) {
+          top = below;
+          down = true;
+        } else {
+          top = margin;
+        }
       }
-      if (top + tipRect.height > window.innerHeight - margin) {
-        top = Math.max(margin, hostRect.top - gap - tipRect.height);
-        down = false;
-      }
-      left = Math.min(Math.max(left, margin), Math.max(margin, window.innerWidth - tipRect.width - margin));
+      let clampedTop = Math.min(Math.max(top, margin), Math.max(margin, viewH - h - margin));
+      const maxLeft = Math.max(margin, viewW - w - margin);
+      const left = Math.min(Math.max(desiredLeft, margin), maxLeft);
+      const overflowX = desiredLeft - left;
+      const overflowY = top - clampedTop;
 
       tip.classList.toggle('tip-down', down);
       tip.style.left = `${left}px`;
-      tip.style.top = `${top}px`;
-      const arrow = Math.min(
-        Math.max(hostRect.left + hostRect.width / 2 - left, 14),
-        Math.max(14, tipRect.width - 14),
-      );
+      tip.style.top = `${clampedTop}px`;
+      const arrow = Math.min(Math.max(hostL + hostW / 2 - left, 14), Math.max(14, w - 14));
       tip.style.setProperty('--tip-arrow-x', `${arrow}px`);
       tip.setAttribute('aria-hidden', 'false');
       tip.classList.add('visible');
+
+      // 越界处理：气泡出现在原本会溢出的位置，与淡入同一时刻开始，平滑滑回边界内
+      if ((Math.abs(overflowX) > 0.5 || Math.abs(overflowY) > 0.5) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        pushAnim = tip.animate(
+          [
+            { transform: `translate(${overflowX}px, ${overflowY}px)` },
+            { transform: 'translate(0px, 0px)' },
+          ],
+          { duration: PUSH_MS, delay: FADE_DELAY_MS, easing: PUSH_EASE, fill: 'backwards' }
+        );
+        void pushAnim.finished
+          .then(() => {
+            pushAnim = null;
+          })
+          .catch(() => {});
+      }
     };
 
     const closestTip = (target: EventTarget | null): HTMLElement | null =>
