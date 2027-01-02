@@ -70,7 +70,7 @@
 
 没有 MIDI 键盘也能用电脑键盘弹奏，键位会直接标在琴键上。
 
-## 六个模式
+## 五大模式
 
 ### 自由弹奏 · 认音
 
@@ -90,6 +90,8 @@
 
 想跟节拍器练，打开顶部节拍器：第一次进入进行模式会提示可以跟拍，但不会自动替你起拍。跟拍时按拍推进，切换瞬间手还没完全松开不算错。内置进行库包含流行、R&B、J-Pop 等分类，也可以把节奏型改为柱式、分解或上行 / 下行滚奏。
 
+「更多」里还有定制和弦进行：自己编一条进行存进曲库，自由弹奏里「猜」出的 riff 也能一键存到这里。支持柱式、分解与上行 / 下行滚奏等节奏型，每个和弦可以单独配置；存好的进行能导出为文件或分享码，也可以再导入。
+
 ### 识谱练习 · 学会读谱
 
 真正的五线谱：给谱、照弹、逐音判定。先认音高，再练按住时长，状态条会用青色表示太短、绿色表示正好、红色表示太久。内置两首小曲，也能导入自己的 MusicXML；难点可以设小节重复，反复练到顺再继续。
@@ -100,9 +102,15 @@
 
 它不评分，只逐个显示「这一组音你弹到了几个」：未弹到的是黄色，弹对转绿，整组按错立刻标红。卡住时按暂停，声音停下而目标音保留原位，找好位置后可以从停下的拍子继续。节拍器开启时，起播会先对齐到下一拍。
 
-### 定制和弦进行 · 写下走向
+## 五大模式，环环相扣
 
-自己编一条和弦进行存进曲库，自由弹奏里「猜」出的 riff 也能一键存到这里。支持柱式、分解与上行 / 下行滚奏等节奏型，每个和弦可以单独配置；存好的进行能导出为文件或分享码，也可以再导入。
+五个模式各练一段，也能彼此接上：自由弹奏认音，单和弦定手型，和弦进行串成流动，识谱练习学读谱，跟弹练习磨整首曲子。
+
+「猜」负责把刚弹的东西递到下一步，三条路径共用一个总开关，默认开启，可在配置中关闭。
+
+- **自由弹奏 → 单和弦**：和声识别稳定后按弹法提示「听上去是……」，点「点此巩固这个和弦」带着该和弦进入单和弦，并自动切好难度档与起点。新弹的和弦会替换旧提示。
+- **自由弹奏 → 定制和弦进行**：弹出 riff 且至少识别到两个和弦时，询问是否存成一条进行；确认后生成并自动播放一遍。
+- **单和弦 → 和弦进行**：超过巩固次数且仍停留时，询问是否听听这个和弦能去哪里；确认后进入包含它的进行并自动播放。
 
 ## 五款音色
 
@@ -117,14 +125,6 @@
 | 正弦波 | 干净、泛音少 | 双路正弦微失谐 + 少量谐波，24dB/oct 共享链 | 盲听训练、静态铺底 |
 
 五款音色都会把按键力度映射成明暗变化：轻弹更暗、更轻，重弹推亮亮度与泛音。模拟电钢、合成铜管、正弦波由原生 Web Audio 振荡器实时合成；两款电钢为采样回放。练耳朵时可以先关上键位提示，打开「盲听」，搭配正弦波或采样电钢。
-
-## 「猜」如何衔接各模式
-
-三条路径共用一个总开关，默认开启，可在配置中关闭。
-
-- **自由弹奏 → 单和弦**：和声识别稳定后按弹法提示「听上去是……」，点「点此巩固这个和弦」带着该和弦进入单和弦，并自动切好难度档与起点。新弹的和弦会替换旧提示。
-- **自由弹奏 → 定制和弦进行**：弹出 riff 且至少识别到两个和弦时，询问是否存成一条进行；确认后生成并自动播放一遍。
-- **单和弦 → 和弦进行**：超过巩固次数且仍停留时，询问是否听听这个和弦能去哪里；确认后进入包含它的进行并自动播放。
 
 ## 默认设置
 
@@ -238,12 +238,15 @@ It is not a graded theory class, a performance scorer, a recorder, a DAW, or a c
 
 - **Free Play:** play freely; single notes are named, and three or more notes are recognized as chords with inversions. The piano roll shows held notes, and "guess" can turn a stable chord or riff into practice or a saved progression.
 - **Chord Challenge:** practice chords by root, color, or shape; after enough clean repetitions it suggests progressions that use the chord.
-- **Chord Progression:** a three-card carousel shows previous / current / next; next chord is previewed, and the progression advances after you release the current chord. Includes metronome support and rhythm patterns such as block chords, arpeggios, and up/down rolls.
+- **Chord Progression:** a three-card carousel shows previous / current / next; next chord is previewed, and the progression advances after you release the current chord. Includes metronome support, rhythm patterns such as block chords, arpeggios, and up/down rolls, and a custom progression editor under "More" for writing, exporting, sharing, and importing your own progression. Riffs recognized in Free Play can also be saved here.
 - **Sight-Reading:** real staff notation with note-by-note judging, hold-length colors, two built-in pieces, MusicXML import, and bar looping.
 - **Follow-Along:** import a MIDI file or start with the original example *Winter Whisper*; choose tracks and hands, loop tricky bars, and practice at your own tempo.
-- **Custom Progression:** write your own progression, set rhythm per chord, export or share it as a code, and import it back. Riffs recognized in Free Play can also be saved here.
 
-The "guess" feature connects modes: Free Play can lead to Chord Challenge or a Custom Progression, and Chord Challenge can lead to a matching Chord Progression. It can be turned off in settings.
+### Five modes, interlocked
+
+The five modes each cover one part of practice and hand off to one another: Free Play names what you play, Chord Challenge drills the shapes, Chord Progression strings them together, Sight-Reading teaches notation, and Follow-Along polishes a whole song.
+
+The "guess" feature hands what you just played to the next step: Free Play can lead to Chord Challenge or a saved progression, and Chord Challenge can lead to a matching Chord Progression. It can be turned off in settings.
 
 ### Sound and settings
 
